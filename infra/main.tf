@@ -142,12 +142,6 @@ resource "google_project_iam_member" "gui_ai" {
   member  = google_service_account.gui.member
 }
 
-resource "google_project_iam_member" "gui_secrets" {
-  project = var.project
-  role    = "roles/secretmanager.secretAccessor"
-  member  = google_service_account.gui.member
-}
-
 # 画面は秘密情報の有無だけを見る（版の一覧。値は読めない）
 resource "google_project_iam_member" "gui_secret_metadata" {
   project = var.project
@@ -295,7 +289,7 @@ resource "google_cloud_run_v2_service" "gui" {
   depends_on = [
     google_storage_bucket_iam_member.gui_state,
     google_project_iam_member.gui_ai,
-    google_project_iam_member.gui_secrets,
+    google_project_iam_member.gui_secret_metadata,
   ]
 }
 
@@ -570,14 +564,6 @@ resource "google_artifact_registry_repository_iam_member" "watcher_pull" {
   member     = google_service_account.watcher[0].member
 }
 
-resource "google_project_iam_member" "watcher_secrets" {
-  # 注文用・照会用のキーを読む（Secret Manager）
-  count   = var.fx_watch_enabled ? 1 : 0
-  project = var.project
-  role    = "roles/secretmanager.secretAccessor"
-  member  = google_service_account.watcher[0].member
-}
-
 # 見張り役が値を読めるのは、売買に使うものだけ
 resource "google_secret_manager_secret_iam_member" "watcher_secrets" {
   for_each  = var.fx_watch_enabled ? toset(local.trading_secrets) : toset([])
@@ -722,7 +708,7 @@ resource "google_compute_instance" "watcher" {
   depends_on = [
     google_storage_bucket_iam_member.watcher_state,
     google_artifact_registry_repository_iam_member.watcher_pull,
-    google_project_iam_member.watcher_secrets,
+    google_secret_manager_secret_iam_member.watcher_secrets,
     google_project_iam_member.watcher_ai,
   ]
 }
