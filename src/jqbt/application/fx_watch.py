@@ -21,6 +21,7 @@ AI を毎回呼ぶのは高く遅いので、見張りは機械的に行い、�
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 from collections import deque
 from dataclasses import dataclass, field
@@ -273,3 +274,22 @@ def watch_snapshot(now: dt.datetime, history: PriceHistory, positions: list[dict
         "next_session": upcoming[0] if upcoming and now.weekday() < 5 else None,
         "cooldown_until": cooldown_until.isoformat(timespec="seconds") if cooldown_until and cooldown_until > now else None,
     }
+
+
+# --- 配信が黙って途切れたのに気づく ------------------------------------------------
+#: この秒数、値段が1つも届かなければ、接続が死んでいるとみなしてつなぎ直す。
+#: 市場が開いている間、値段は1秒に約10回届く。週末は届かないので数分ごとにつなぎ直すが、害は無い。
+#: （2026-11-08 04:32 に配信が黙って途切れ、月曜の市場が開いても待ち続けた。随時判断・定期判断・生きている印が止まった）
+SILENCE_SECONDS = 120
+
+
+class SilentFeed(Exception):
+    """値段が長く届かない（接続が相手側で切れたのに、こちらでは開いたままに見える）。"""
+
+
+async def next_message(ws, timeout: float = SILENCE_SECONDS):
+    """次の値段を待つ。``timeout`` 秒届かなければ ``SilentFeed``。"""
+    try:
+        return await asyncio.wait_for(ws.recv(), timeout=timeout)
+    except asyncio.TimeoutError:
+        raise SilentFeed(f"{timeout:.0f}秒、値段が届かない") from None

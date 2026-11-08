@@ -136,3 +136,30 @@ def test_rules_managed_position_wakes_only_at_its_exit_level():
     reason = wake(at(10, 8), h, [pos], fired=fired)
     assert reason.startswith("決まりの決済の線: harness の建玉")
     assert wake(at(10, 8, 30), h, [pos], fired=fired) == ""  # 同じ線では1回だけ
+
+
+# --- 配信が黙って途切れたとき ----------------------------------------------------
+import asyncio  # noqa: E402
+
+import pytest  # noqa: E402
+
+from jqbt.application.fx_watch import SilentFeed, next_message  # noqa: E402
+
+
+class _Ws:
+    def __init__(self, delay: float, message: str = '{"symbol": "USD_JPY"}'):
+        self.delay, self.message = delay, message
+
+    async def recv(self):
+        await asyncio.sleep(self.delay)
+        return self.message
+
+
+def test_next_message_returns_when_prices_arrive():
+    assert asyncio.run(next_message(_Ws(0.0), timeout=1)) == '{"symbol": "USD_JPY"}'
+
+
+def test_silent_feed_raises_so_the_watcher_reconnects():
+    """相手側で切れて何も届かない接続を、いつまでも待たない（2026-11-08 の停止）。"""
+    with pytest.raises(SilentFeed):
+        asyncio.run(next_message(_Ws(10.0), timeout=0.05))
