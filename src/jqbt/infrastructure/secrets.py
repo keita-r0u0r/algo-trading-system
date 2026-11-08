@@ -77,6 +77,9 @@ class EnvSecrets:
         value = self._environ.get(_spec(name).env, "").strip()
         return value or None
 
+    def present(self, name: str) -> bool:
+        return self.get(name) is not None
+
     def describe(self) -> str:
         return ".env（手元の開発用）"
 
@@ -133,6 +136,22 @@ class GcpSecrets:
         value = response.payload.data.decode("utf-8").strip() or None
         self._cache[name] = value
         return value
+
+    def present(self, name: str) -> bool:
+        """有効な版があるか。値は読まない（画面はこれだけを使う。値を読む権限は画面に渡さない）。"""
+        secret_id = _spec(name).gcp_id
+        try:
+            versions = self._connect().list_secret_versions(
+                request={"parent": f"projects/{self.project}/secrets/{secret_id}", "filter": "state:ENABLED",
+                         "page_size": 1})
+            return next(iter(versions), None) is not None
+        except SecretError:
+            raise
+        except Exception as exc:  # NotFound / PermissionDenied など
+            kind = type(exc).__name__
+            if kind == "NotFound":
+                return False
+            raise SecretError(f"GCP Secret Manager の {secret_id} の有無を確かめられません（{kind}）") from None
 
     def describe(self) -> str:
         return f"GCP Secret Manager（{self.project}）"

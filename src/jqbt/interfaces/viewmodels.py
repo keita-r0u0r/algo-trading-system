@@ -37,8 +37,8 @@ LIMIT_LABELS = {
 STALE_DAYS = 5
 
 
-def secret_state(value: str | None) -> str:
-    """秘密の値そのものは出さない。"""
+def secret_state(value: str | bool | None) -> str:
+    """秘密の値そのものは出さない（値か、有無の真偽を受け取る）。"""
     return "設定済み" if value else "未設定"
 
 

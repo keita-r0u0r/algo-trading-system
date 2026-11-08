@@ -77,3 +77,14 @@ gcloud secrets versions disable <古い版の番号> --secret=jquants-api-key
 コードは変えずに動きます。仮想マシンには専用のサービスアカウントを付け、**必要なシークレットだけ**に
 「Secret Manager のシークレット アクセサー」（`roles/secretmanager.secretAccessor`）を与えます。
 プロジェクト全体の権限は与えません。
+
+## だれが読めるか（本番）
+
+| アカウント | 値を読めるもの | 備考 |
+|---|---|---|
+| ジョブ（`algo-trading-job`） | GMO の照会用・注文用のキー、TypeSafe のキー | シークレットごとに付ける（`infra/main.tf` の `trading_secrets`） |
+| 見張り役（`algo-trading-watcher`） | 同上 | 同上 |
+| 画面（`algo-trading-gui`） | なし | 有無だけを見る（`roles/secretmanager.viewer`。値は読めない） |
+| IAP の OAuth のシークレット | 反映する人（OpenTofu）だけ | |
+
+新しいシークレットを売買で使うときは、`trading_secrets` に足す。画面に値を読ませる必要が出たら、そのシークレットだけに付ける。
