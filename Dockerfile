@@ -15,10 +15,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# 依存を先に入れる。コードだけ変えたときに、ここからやり直さずに済む
+# 依存を先に入れる。版とハッシュは requirements.lock に固定したもの（make lock で作り直す）。
+# ロックが変わらなければ、コードだけ変えたときにここからやり直さずに済む。開発用（Jupyter など）は入れない
+COPY requirements.lock ./
+RUN pip install --require-hashes --no-deps -r requirements.lock
 COPY pyproject.toml README.md CHANGELOG.md ./
 COPY src ./src
-RUN pip install -e ".[dev,gui,gcp,ai,watch]"
+RUN pip install --no-deps -e .
 
 COPY scripts ./scripts
 COPY tests ./tests

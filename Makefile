@@ -1,10 +1,14 @@
 # 仮想環境（.venv）があればその Python を使う
 PY := $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
-.PHONY: install test fetch compare run holdout walkforward gui docker-build docker-test docker-gui infra-init infra-plan infra-apply image deploy cloud-seed paper verify health rollback
+.PHONY: install test fetch compare run holdout walkforward gui docker-build docker-test docker-gui infra-init infra-plan infra-apply image deploy cloud-seed paper verify health rollback lock
 
 install:
 	$(PY) -m pip install -e ".[dev]"
+
+# 本番のイメージに入れるライブラリの版を固定し直す（requirements.lock）。差分は PR で見てから入れる
+lock:
+	$(PY) scripts/lock.py
 
 test:
 	$(PY) -m pytest -q
