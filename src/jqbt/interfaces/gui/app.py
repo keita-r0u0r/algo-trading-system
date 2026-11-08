@@ -34,6 +34,7 @@ from jqbt.interfaces.composition import DataRequest, load_panel
 from jqbt.application.fx_live_trade import LiveConfig
 from jqbt.interfaces.extensions import GuiContext, enabled_names, load
 from jqbt.interfaces.gui.idle import IDLE_MINUTES, idle_script
+from jqbt.interfaces.gui.markup import esc, pill
 from jqbt.strategies import REGISTRY
 from jqbt.strategies.fx import BollingerRevert, EmaCross, RandomFx, RangeBreakout
 
@@ -104,11 +105,9 @@ def header(title: str, subtitle: str = "") -> None:
     """画面の見出しと、ひとことの説明。"""
     st.title(title)
     if subtitle:
-        st.markdown(f'<div class="page-subtitle">{subtitle}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="page-subtitle">{esc(subtitle)}</div>', unsafe_allow_html=True)
 
 
-def pill(text: str, kind: str = "info") -> str:
-    return f'<span class="pill {kind}">{text}</span>'
 
 
 # ----------------------------------------------------------------------
@@ -269,7 +268,7 @@ def price_strip(prices: dict[str, dict[str, float]]) -> None:
         return
     # 数字のカードを4つ並べると、スマホでは縦に積まれて画面を占めるので、折り返す小さな札にする
     chips = "".join(
-        f"<div class='price-chip'><span class='muted'>{vm.PAIR_LABELS.get(symbol, symbol)}</span> "
+        f"<div class='price-chip'><span class='muted'>{esc(vm.PAIR_LABELS.get(symbol, symbol))}</span> "
         f"<b>{(q['bid'] + q['ask']) / 2:,.3f}</b> <span class='muted'>±{(q['ask'] - q['bid']) / 0.01:.1f}</span></div>"
         for symbol, q in prices.items())
     st.markdown(f"<div class='price-strip'>{chips}</div>", unsafe_allow_html=True)
@@ -381,9 +380,9 @@ def home_body() -> None:
             who = pill("AI", "info") if e["account"] == "ai" else pill("機械", "warn")
             why = d.get("reasoning") or ", ".join(f"{k}={v}" for k, v in (e.get("logic") or {}).items()
                                                  if k not in ("rule", "version"))
-            st.markdown(f"{who} {ok} `{e['at'][5:16].replace('T', ' ')}` **{vm.account_label(e['account'])}** — "
-                        f"{d.get('action')} {d.get('symbol', '')}  \n<span style='color:#64748b;font-size:.85rem'>"
-                        f"{why or ''}</span>", unsafe_allow_html=True)
+            st.markdown(f"{who} {ok} `{e['at'][5:16].replace('T', ' ')}` **{esc(vm.account_label(e['account']))}** — "
+                        f"{esc(d.get('action'))} {esc(d.get('symbol', ''))}  \n<span style='color:#64748b;font-size:.85rem'>"
+                        f"{esc(why or '')}</span>", unsafe_allow_html=True)
 
 
 # ----------------------------------------------------------------------
@@ -958,7 +957,8 @@ def health_panel(events: list[dict]) -> None:
             st.markdown(f"{icon.get(f.state, '⚪')} **{vm.account_label(f.name)}** — {f.text}")
             if f.state in ("bad", "warn") and (f.impact or f.action):
                 st.markdown(f"<div style='margin:-.4rem 0 .6rem 1.6rem;color:#64748b;font-size:.88rem'>"
-                            f"影響: {f.impact or '—'}<br>やること: <b>{f.action or '—'}</b></div>", unsafe_allow_html=True)
+                            f"影響: {esc(f.impact or '—')}<br>やること: <b>{esc(f.action or '—')}</b></div>",
+                            unsafe_allow_html=True)
 
 
 def watch_panel(events: list[dict] | None = None) -> None:
@@ -1297,8 +1297,8 @@ def live_overview() -> None:
             if e["kind"] == "live_decision":
                 d = e.get("decision") or {}
                 detail = f"{d.get('action')} {d.get('symbol', '')} → {'通過' if e.get('approved') else e.get('rejected')}"
-            st.markdown(f"{pill(text, kind)} `{e['at'][5:16].replace('T', ' ')}` **{vm.account_label(e.get('account', ''))}** "
-                        f"<span style='color:#64748b;font-size:.85rem'>{detail}</span>", unsafe_allow_html=True)
+            st.markdown(f"{pill(text, kind)} `{e['at'][5:16].replace('T', ' ')}` **{esc(vm.account_label(e.get('account', '')))}** "
+                        f"<span style='color:#64748b;font-size:.85rem'>{esc(detail)}</span>", unsafe_allow_html=True)
 
 
 def page_scalp() -> None:
@@ -1467,8 +1467,8 @@ def decision_cards(rows: list[dict], limit: int = 60) -> None:
         with st.container(border=True):
             passed = r.get("通ったか", "")
             mark = pill("通らなかった", "bad") if passed.startswith("通らなかった") else (pill("通った", "ok") if passed else "")
-            st.markdown(f"{mark} **{r.get('時刻', '')} · {r.get('判断する者', '')} · {r.get('判断', '')}**"
-                        f" <span class='muted'>{r.get('出どころ', '')}</span>", unsafe_allow_html=True)
+            st.markdown(f"{mark} **{esc(r.get('時刻', ''))} · {esc(r.get('判断する者', ''))} · {esc(r.get('判断', ''))}**"
+                        f" <span class='muted'>{esc(r.get('出どころ', ''))}</span>", unsafe_allow_html=True)
             if passed.startswith("通らなかった"):
                 st.markdown(f"<span class='muted'>{html.escape(passed)}</span>", unsafe_allow_html=True)
             for key in CARD_BODY:
@@ -1481,7 +1481,7 @@ def decision_cards(rows: list[dict], limit: int = 60) -> None:
             if rest:
                 with st.expander("そのほか"):
                     for k, v in rest.items():
-                        st.markdown(f"<span class='muted'>{k}:</span> {html.escape(str(v))}", unsafe_allow_html=True)
+                        st.markdown(f"<span class='muted'>{esc(k)}:</span> {esc(v)}", unsafe_allow_html=True)
     if len(rows) > limit:
         st.caption(f"新しい {limit} 件だけ出しています（全部は「表」で見られる）")
 
@@ -1889,7 +1889,7 @@ def page_system() -> None:
     c1, c2 = st.columns(2)
     with c1, st.container(border=True):
         st.markdown("**版**")
-        st.markdown(f"`{commit}`" + (" " + pill("未コミットの変更あり", "warn") if dirty else ""), unsafe_allow_html=True)
+        st.markdown(f"`{esc(commit)}`" + (" " + pill("未コミットの変更あり", "warn") if dirty else ""), unsafe_allow_html=True)
         st.markdown("**拡張パーツ**")
         st.write(", ".join(ext.title for ext in loaded.extensions) or "なし")
         for name, why in loaded.errors.items():
