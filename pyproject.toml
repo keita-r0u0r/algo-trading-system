@@ -12,6 +12,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "matplotlib>=3.8", "duckdb>=1.0", "jupyter"]
+# 本番のイメージと CI でテストを回すため（dev の重いもの＝ Jupyter などは入れない）
+test = ["pytest>=8.0"]
 # 運用の操作盤（scripts/gui.py）
 gui = ["streamlit>=1.66"]
 # 秘密情報を GCP Secret Manager から読む（docs/secrets.md）
