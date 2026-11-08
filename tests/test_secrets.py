@@ -51,6 +51,37 @@ class FakeClient:
 
         return Response()
 
+    def list_secret_versions(self, request):
+        """有効な版の一覧（値は無い）。画面の「有無」はこれだけを使う。"""
+        parent = request["parent"]
+        self.calls.append(parent)
+        if self.error:
+            raise self.error
+        secret_id = parent.split("/secrets/")[1]
+        if secret_id not in self.store:
+            raise NotFound(parent)
+        return iter([f"{parent}/versions/1"])
+
+
+def test_present_does_not_read_the_value():
+    client = FakeClient({"gmo-fx-trade-api-key": SECRET_VALUE})
+    source = GcpSecrets("p", client=client)
+    assert source.present("gmo_fx_trade_api_key") is True
+    assert source.present("jquants_api_key") is False
+    assert all("/versions/latest" not in c for c in client.calls)  # access_secret_version を呼んでいない
+
+
+def test_present_reports_permission_without_the_value():
+    source = GcpSecrets("p", client=FakeClient(error=PermissionDenied(SECRET_VALUE)))
+    with pytest.raises(SecretError) as err:
+        source.present("gmo_fx_api_key")
+    assert SECRET_VALUE not in str(err.value) and "PermissionDenied" in str(err.value)
+
+
+def test_env_present():
+    assert EnvSecrets({"GMO_FX_API_KEY": "x"}).present("gmo_fx_api_key") is True
+    assert EnvSecrets({}).present("gmo_fx_api_key") is False
+
 
 def test_gcp_project_selects_secret_manager_and_reads_latest_version():
     client = FakeClient({"jquants-api-key": SECRET_VALUE + "\n"})

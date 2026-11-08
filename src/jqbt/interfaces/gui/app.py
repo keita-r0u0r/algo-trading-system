@@ -149,13 +149,13 @@ def git_commit() -> tuple[str, bool]:
 
 @st.cache_data(ttl=300, show_spinner=False)
 def secret_overview() -> list[str]:
-    """秘密情報の置き場所と、有無だけ。値は画面に出さない（5分ごとに確かめ直す）。"""
+    """秘密情報の置き場所と、有無だけ。値は読まない（画面のアカウントには、値を読む権限を渡していない）。5分ごとに確かめ直す。"""
     try:
         source = build_secrets()
         lines = [f"秘密情報: {source.describe()}"]
         for name, spec in SECRETS.items():
             try:
-                state = vm.secret_state(source.get(name))
+                state = vm.secret_state(source.present(name))
             except SecretError:
                 state = "読めません（ログインと権限を確認）"
             lines.append(f"・{spec.description}: {state}")

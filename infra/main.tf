@@ -12,6 +12,9 @@ locals {
   name     = "algo-trading"
   services = ["run", "artifactregistry", "cloudbuild", "iap", "aiplatform", "secretmanager", "storage", "cloudscheduler", "compute"]
   image    = "${var.region}-docker.pkg.dev/${var.project}/${google_artifact_registry_repository.images.repository_id}/gui"
+  # 売買をするもの（ジョブ・見張り役）だけが値を読む秘密情報。画面は有無だけを見る（値は読めない）。
+  # IAP の OAuth のシークレットは、反映する人（OpenTofu）だけが読む
+  trading_secrets = ["gmo-fx-api-key", "gmo-fx-api-secret", "gmo-fx-trade-api-key", "gmo-fx-trade-api-secret", "typesafe-api-key"]
 }
 
 resource "google_project_service" "apis" {
@@ -143,6 +146,39 @@ resource "google_project_iam_member" "gui_secrets" {
   project = var.project
   role    = "roles/secretmanager.secretAccessor"
   member  = google_service_account.gui.member
+}
+
+# 画面は秘密情報の有無だけを見る（版の一覧。値は読めない）
+resource "google_project_iam_member" "gui_secret_metadata" {
+  project = var.project
+  role    = "roles/secretmanager.viewer"
+  member  = google_service_account.gui.member
+}
+
+# ペーパー運用・自動売買のジョブ（Cloud Run job）。画面とはアカウントを分け、注文用のキーは画面から読めないようにする
+resource "google_service_account" "job" {
+  account_id   = "${local.name}-job"
+  display_name = "algo-trading: 判断と発注のジョブ"
+}
+
+resource "google_storage_bucket_iam_member" "job_state" {
+  bucket = google_storage_bucket.state.name
+  role   = "roles/storage.objectUser"
+  member = google_service_account.job.member
+}
+
+resource "google_project_iam_member" "job_ai" {
+  project = var.project
+  role    = "roles/aiplatform.user"
+  member  = google_service_account.job.member
+}
+
+resource "google_secret_manager_secret_iam_member" "job_secrets" {
+  for_each  = toset(local.trading_secrets)
+  project   = var.project
+  secret_id = each.key
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.job.member
 }
 
 # --- 画面（Cloud Run） ---------------------------------------------------------
@@ -299,7 +335,7 @@ resource "google_cloud_run_v2_job" "fx_paper" {
   template {
     task_count = 1
     template {
-      service_account       = google_service_account.gui.email
+      service_account       = google_service_account.job.email
       execution_environment = "EXECUTION_ENVIRONMENT_GEN2"
       timeout               = "600s"
       # やり直すと同じ回に二重に判断するので、やり直さない（次の回に任せる）
@@ -372,8 +408,9 @@ resource "google_cloud_run_v2_job" "fx_paper" {
   }
 
   depends_on = [
-    google_storage_bucket_iam_member.gui_state,
-    google_project_iam_member.gui_ai,
+    google_storage_bucket_iam_member.job_state,
+    google_project_iam_member.job_ai,
+    google_secret_manager_secret_iam_member.job_secrets,
   ]
 }
 
@@ -539,6 +576,15 @@ resource "google_project_iam_member" "watcher_secrets" {
   project = var.project
   role    = "roles/secretmanager.secretAccessor"
   member  = google_service_account.watcher[0].member
+}
+
+# 見張り役が値を読めるのは、売買に使うものだけ
+resource "google_secret_manager_secret_iam_member" "watcher_secrets" {
+  for_each  = var.fx_watch_enabled ? toset(local.trading_secrets) : toset([])
+  project   = var.project
+  secret_id = each.key
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.watcher[0].member
 }
 
 resource "google_project_iam_member" "watcher_ai" {
