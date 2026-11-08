@@ -10,6 +10,7 @@
   * 記録（state/ の一部）は Cloud Storage と同期する。追記した分だけを、他の書き込みを上書きせずに上げる
   * 短期売買のペーパー運用（application/fx_scalp.py）も、値段が届くたびにここで判断する（実際の注文は出さない）。
     記録は state/fx_scalp.jsonl。値段そのものも state/ticks/日付/時.csv.gz に残す（あとでロジックを試し直すため）
+  * 値段が SILENCE_SECONDS（120秒）届かなければ、接続が黙って切れたとみなしてつなぎ直す
   * 1分ごとに生きている印を state/fx_watch.json に書く。口座に届いた回が新しい間、ジョブは実際の売買をしない（ペーパーだけ）
 
 環境変数: GCP_PROJECT, STATE_BUCKET, FX_WATCH_TRADES（true で実際の売買もする）, FX_LIVE_ENABLED ほか
@@ -30,7 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from jqbt.application import fx_scalp  # noqa: E402
-from jqbt.application.fx_watch import PriceHistory, WatchConfig, reason_to_wake, watch_snapshot  # noqa: E402
+from jqbt.application.fx_watch import (  # noqa: E402
+    PriceHistory, WatchConfig, next_message, reason_to_wake, watch_snapshot,
+)
 
 JST = dt.timezone(dt.timedelta(hours=9))
 WS_URL = "wss://forex-api.coin.z.com/ws/public/v1"
@@ -224,6 +227,7 @@ async def watch(dry_run: bool) -> None:
     last_beat = last_check = last_positions = 0.0
     next_periodic = time.monotonic()
     busy = False
+    failures = 0  # 続けてつなぎ直した回数（待ち時間を少しずつ延ばす）
     if cloud:  # 起動したらすぐ「これから担当する」印を書く（ジョブは起動5分以内の見張り役に売買を譲る）
         await asyncio.to_thread(cloud.write_json, "state/fx_watch.json", state)
 
@@ -256,8 +260,8 @@ async def watch(dry_run: bool) -> None:
                 for symbol in SYMBOLS:
                     await ws.send(json.dumps({"command": "subscribe", "channel": "ticker", "symbol": symbol}))
                     await asyncio.sleep(1.1)  # 購読は1秒に1回まで
-                async for message in ws:
-                    tick = json.loads(message)
+                while True:
+                    tick = json.loads(await next_message(ws))  # 長く届かなければ SilentFeed で、つなぎ直す
                     if "symbol" not in tick or "bid" not in tick:
                         continue
                     now = dt.datetime.now(JST)
@@ -268,6 +272,7 @@ async def watch(dry_run: bool) -> None:
                     except Exception as exc:  # noqa: BLE001  短期のペーパーが壊れても、見張りと実際の売買は止めない
                         print(f"短期売買（ペーパー）の失敗: {type(exc).__name__}: {exc}", flush=True)
                     state["last_tick"] = now.isoformat(timespec="seconds")
+                    failures = 0
                     clock = time.monotonic()
                     if cloud and clock - last_positions >= 60 and not busy:
                         last_positions = clock
@@ -300,11 +305,12 @@ async def watch(dry_run: bool) -> None:
                         except Exception as exc:  # noqa: BLE001  上げられなくても、次の回でやり直す
                             print(f"短期売買の記録・値段の記録を上げられなかった: {type(exc).__name__}: {exc}", flush=True)
                         await asyncio.to_thread(cloud.write_json, "state/fx_watch.json", state)
-        except Exception as exc:  # 切れたら、少し待ってつなぎ直す
+        except Exception as exc:  # 切れた・長く届かない（SilentFeed）なら、少し待ってつなぎ直す
             state["reconnects"] += 1
+            failures += 1
             print(f"{dt.datetime.now(JST):%H:%M:%S} 配信が切れました（{type(exc).__name__}: {str(exc)[:120]}）。つなぎ直します",
                   flush=True)
-            await asyncio.sleep(min(60, 5 * state["reconnects"]))
+            await asyncio.sleep(min(60, 5 * failures))  # 値段が届けば待ち時間は戻る
 
 
 def main() -> int:
