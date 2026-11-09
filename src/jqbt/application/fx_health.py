@@ -27,6 +27,8 @@ DECISION_STALE_MINUTES = 15
 TICK_STALE_MINUTES = 3
 #: 値段が途切れてもこの分数までは、作り直し（反映）や一時的な切断として「注意」にとどめる。超えたら異常
 TICK_DOWN_MINUTES = 10
+#: 見張り役が自分で起動し直した回数（24時間）がこれ以上なら注意（1〜2回は知らせるだけ）
+RESTARTS_WARN = 3
 #: 見張り役が起動してからこの分数は、判断する者の遅れを反映のせいとして注意にとどめる（AI は起動後の最初の回で呼ぶ）
 RESTART_GRACE_MINUTES = 10
 ERROR_WINDOW = dt.timedelta(hours=1)
@@ -138,7 +140,7 @@ def check_all(now: dt.datetime, *, watch: dict[str, Any], live_events: Sequence[
         else:
             findings.append(Finding("見張り役", "bad", f"値段が届いていない（{since}）",
                                     "急変への随時判断が止まっている。" + covered,
-                                    "Claude に「見張り役が止まっている」と伝える（仮想マシンの再起動・ログの確認をする）"))
+                                    "見回りが自動で起動し直すので、数分待つ。それでも戻らなければ Claude に「見張り役が止まっている」と伝える"))
     elif not watch.get("trading"):
         findings.append(Finding("見張り役", "warn", "見張るだけで、実際の売買を担当していない",
                                 "急変への随時判断が実際の口座に届かない。" + covered,
@@ -152,6 +154,14 @@ def check_all(now: dt.datetime, *, watch: dict[str, Any], live_events: Sequence[
                                 "GMOコインの注文用のキーの IP 制限に 136.64.73.92 が入っているか確かめる。入っていれば Claude に伝える"))
     else:
         findings.append(Finding("見張り役", "ok", f"動いている（版 {watch.get('version') or '?'}・最後の回 {ok_cycle:%H:%M}）"))
+    restarts = [r for r in watch.get("restarts") or []
+                if (at := _at(r.get("at"))) is not None and now - at <= dt.timedelta(hours=24)]
+    if restarts:  # 見回り（application/fx_watchdog.py）が、固まったと見て自分で起動し直した
+        last = restarts[-1]
+        findings.append(Finding("見張り役の見回り", "warn" if len(restarts) >= RESTARTS_WARN else "info",
+                                f"直近24時間に{len(restarts)}回、自分で起動し直した（最後 {_at(last['at']):%m-%d %H:%M}: {last.get('reason', '')}）",
+                                "起動し直すあいだ（数十秒）、随時判断が止まった。建玉は GMOコイン側の損切り・利確で守られている",
+                                "1回なら何もしなくてよい。何度も続くなら Claude に伝える（原因を調べる）"))
 
     # 判断する者
     for name in accounts:
