@@ -11,6 +11,7 @@
   * 短期売買のペーパー運用（application/fx_scalp.py）も、値段が届くたびにここで判断する（実際の注文は出さない）。
     記録は state/fx_scalp.jsonl。値段そのものも state/ticks/日付/時.csv.gz に残す（あとでロジックを試し直すため）
   * 値段が SILENCE_SECONDS（120秒）届かなければ、接続が黙って切れたとみなしてつなぎ直す
+  * 見回りのスレッドが、固まったと見たら（application/fx_watchdog.py）自分で終了する。systemd が起動し直す
   * 1分ごとに生きている印を state/fx_watch.json に書く。口座に届いた回が新しい間、ジョブは実際の売買をしない（ペーパーだけ）
 
 環境変数: GCP_PROJECT, STATE_BUCKET, FX_WATCH_TRADES（true で実際の売買もする）, FX_LIVE_ENABLED ほか
@@ -24,6 +25,7 @@ import datetime as dt
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -31,6 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from jqbt.application import fx_scalp  # noqa: E402
+from jqbt.application.fx_health import market_open  # noqa: E402
+from jqbt.application.fx_watchdog import WatchdogConfig, reason_to_restart  # noqa: E402
 from jqbt.application.fx_watch import (  # noqa: E402
     PriceHistory, WatchConfig, next_message, reason_to_wake, watch_snapshot,
 )
@@ -80,6 +84,11 @@ class Cloud:
         self.http.post(f"https://storage.googleapis.com/upload/storage/v1/b/{self.bucket}/o",
                        params={"uploadType": "media", "name": name}, data=data,
                        headers={"Content-Type": content_type}, timeout=60)
+
+    def read_json(self, name: str) -> dict:
+        r = self.http.get(f"https://storage.googleapis.com/storage/v1/b/{self.bucket}/o/{name.replace('/', '%2F')}",
+                          params={"alt": "media"}, timeout=20)
+        return r.json() if r.status_code == 200 else {}
 
     def write_json(self, name: str, data: dict) -> None:
         self.http.post(f"https://storage.googleapis.com/upload/storage/v1/b/{self.bucket}/o",
@@ -170,6 +179,36 @@ class ScalpPaper:
                 for a in self.accounts}}
 
 
+class Heartbeat:
+    """本体が書き、見回りのスレッドが読む時刻（日本時間）。"""
+
+    def __init__(self, now: dt.datetime) -> None:
+        self.started_at = now
+        self.last_tick: dt.datetime | None = None
+        self.cycle_started: dt.datetime | None = None
+        self.last_ok_cycle: dt.datetime | None = None
+
+
+def watchdog(hb: Heartbeat, on_restart, *, config: WatchdogConfig = WatchdogConfig(), every: float = 30.0) -> None:
+    """見回りのスレッド。固まったと見たら、理由を残して終了する（systemd が起動し直す）。
+
+    本体（asyncio）が固まっても動くよう、別のスレッドで回す。理由を残す処理が固まっても、10秒で見切って終了する。
+    """
+    open_since: dt.datetime | None = None
+    while True:
+        time.sleep(every)
+        now = dt.datetime.now(JST)
+        open_since = (open_since or now) if market_open(now) else None
+        reason = reason_to_restart(now, started_at=hb.started_at, open_since=open_since, last_tick=hb.last_tick,
+                                   cycle_started=hb.cycle_started, last_ok_cycle=hb.last_ok_cycle, config=config)
+        if reason:
+            print(f"{now:%H:%M:%S} 見回り: {reason}。起動し直します", flush=True)
+            note = threading.Thread(target=on_restart, args=(now, reason), daemon=True)
+            note.start()
+            note.join(10)
+            os._exit(1)
+
+
 def current_positions(state_dir: Path) -> list[dict]:
     """見張る建玉: ペーパーの建玉（ジョブが書く要約）と、実際の建玉（この見張り役の記録）。"""
     from jqbt.infrastructure import fx_live_log
@@ -227,6 +266,19 @@ async def watch(dry_run: bool) -> None:
     last_beat = last_check = last_positions = 0.0
     next_periodic = time.monotonic()
     busy = False
+    hb = Heartbeat(dt.datetime.now(JST))
+    if cloud:  # 前に自分で起動し直した記録を引き継ぐ（画面と健康診断で見る）
+        try:
+            state["restarts"] = list(cloud.read_json("state/fx_watch.json").get("restarts") or [])[-20:]
+        except Exception as exc:  # noqa: BLE001  読めなくても見張りは始める
+            print(f"前の見張り役の記録を読めなかった: {type(exc).__name__}: {exc}", flush=True)
+
+    def note_restart(at: dt.datetime, reason: str) -> None:
+        state["restarts"] = (state.get("restarts", []) + [{"at": at.isoformat(timespec="seconds"), "reason": reason}])[-20:]
+        if cloud:
+            cloud.write_json("state/fx_watch.json", state)
+
+    threading.Thread(target=watchdog, args=(hb, note_restart), daemon=True, name="watchdog").start()
     failures = 0  # 続けてつなぎ直した回数（待ち時間を少しずつ延ばす）
     if cloud:  # 起動したらすぐ「これから担当する」印を書く（ジョブは起動5分以内の見張り役に売買を譲る）
         await asyncio.to_thread(cloud.write_json, "state/fx_watch.json", state)
@@ -234,6 +286,7 @@ async def watch(dry_run: bool) -> None:
     async def cycle(reason: str) -> None:
         nonlocal busy
         busy = True
+        hb.cycle_started = dt.datetime.now(JST)
         started = time.monotonic()
         ok = False
         try:
@@ -242,7 +295,10 @@ async def watch(dry_run: bool) -> None:
             result = f"失敗: {type(exc).__name__}: {str(exc)[:160]}"
         finally:
             busy = False
+            hb.cycle_started = None
         now = dt.datetime.now(JST)
+        if ok:
+            hb.last_ok_cycle = now
         state["last_cycle"] = now.isoformat(timespec="seconds")
         if ok:
             state["last_ok_cycle"] = state["last_cycle"]
@@ -272,6 +328,7 @@ async def watch(dry_run: bool) -> None:
                     except Exception as exc:  # noqa: BLE001  短期のペーパーが壊れても、見張りと実際の売買は止めない
                         print(f"短期売買（ペーパー）の失敗: {type(exc).__name__}: {exc}", flush=True)
                     state["last_tick"] = now.isoformat(timespec="seconds")
+                    hb.last_tick = now
                     failures = 0
                     clock = time.monotonic()
                     if cloud and clock - last_positions >= 60 and not busy:

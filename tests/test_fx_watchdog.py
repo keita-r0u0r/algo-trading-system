@@ -1,0 +1,75 @@
+"""見張り役の見回り: いつ起動し直すか。"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from jqbt.application.fx_watchdog import WatchdogConfig, reason_to_restart
+
+JST = dt.timezone(dt.timedelta(hours=9))
+START = dt.datetime(2026, 11, 10, 7, 0, tzinfo=JST)  # 火曜（市場は開いている）
+M = dt.timedelta(minutes=1)
+
+
+def check(now, *, open_since=START, last_tick=None, cycle_started=None, last_ok_cycle=None, started_at=START):
+    return reason_to_restart(now, started_at=started_at, open_since=open_since, last_tick=last_tick,
+                             cycle_started=cycle_started, last_ok_cycle=last_ok_cycle)
+
+
+def test_healthy_watcher_is_left_alone():
+    now = START + 60 * M
+    assert check(now, last_tick=now - 5 * dt.timedelta(seconds=1), last_ok_cycle=now - 4 * M) == ""
+
+
+def test_nothing_happens_during_grace_after_start():
+    """起動してすぐは値段も判断も無い。10分は待つ（起動し直しを繰り返さない）。"""
+    assert check(START + 9 * M) == ""
+
+
+def test_silent_feed_while_market_is_open():
+    """2026-11-08: 配信が黙って途切れ、値段が来ないまま待ち続けた。"""
+    now = START + 60 * M
+    reason = check(now, last_tick=now - 4 * M, last_ok_cycle=now - 4 * M)
+    assert "値段" in reason and "4分" in reason
+
+
+def test_silence_is_normal_while_market_is_closed():
+    now = START + 60 * M
+    assert check(now, open_since=None, last_tick=now - 600 * M, last_ok_cycle=now - 600 * M) == ""
+
+
+def test_market_just_opened_counts_from_the_open():
+    """月曜 7:00。最後の値段と判断は土曜だが、開いてからまだ数分なら待つ。"""
+    started = START - 3 * 24 * 60 * M
+    opened = START
+    saturday = started + 10 * M
+    assert reason_to_restart(opened + 2 * M, started_at=started, open_since=opened, last_tick=saturday,
+                             cycle_started=None, last_ok_cycle=saturday) == ""
+    assert "値段" in reason_to_restart(opened + 4 * M, started_at=started, open_since=opened, last_tick=saturday,
+                                       cycle_started=None, last_ok_cycle=saturday)
+
+
+def test_stuck_cycle_restarts_even_when_market_is_closed():
+    """GMOコインや AI への問い合わせが返ってこず、判断の回が終わらない。"""
+    now = START + 60 * M
+    reason = check(now, open_since=None, cycle_started=now - 11 * M)
+    assert "終わらない" in reason
+
+
+def test_cycle_running_but_not_yet_stuck_is_fine():
+    now = START + 60 * M
+    assert check(now, last_tick=now, cycle_started=now - 9 * M, last_ok_cycle=now - 20 * M) == ""
+
+
+def test_no_successful_cycle_for_too_long():
+    """値段は届いているのに、判断が毎回失敗する・始まらない。"""
+    now = START + 60 * M
+    reason = check(now, last_tick=now, last_ok_cycle=now - 16 * M)
+    assert "判断" in reason and "16分" in reason
+
+
+def test_limits_can_be_changed():
+    config = WatchdogConfig(grace=dt.timedelta(0), silent=dt.timedelta(seconds=5))
+    now = START + dt.timedelta(seconds=6)
+    assert reason_to_restart(now, started_at=START, open_since=START, last_tick=None, cycle_started=None,
+                             last_ok_cycle=None, config=config)

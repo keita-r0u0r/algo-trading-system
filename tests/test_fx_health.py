@@ -141,3 +141,28 @@ def test_not_live_decider_has_no_decision_row():
     findings = check_all(NOW, watch=healthy_watch(), live_events=[], accounts=ACCOUNTS, live_enabled=True,
                          killed=False, paper_paused=False, not_live=list(ACCOUNTS))
     assert not any(f.name in ACCOUNTS for f in findings)
+
+
+def test_self_restarts_are_reported():
+    """見回りが自分で起動し直したら知らせる。何度も続けば注意。"""
+    import datetime as _dt
+
+    from jqbt.application.fx_health import check_all
+
+    jst = _dt.timezone(_dt.timedelta(hours=9))
+    now = _dt.datetime(2026, 11, 10, 12, 0, tzinfo=jst)
+    fresh = (now - _dt.timedelta(seconds=10)).isoformat()
+    watch = {"last_tick": fresh, "last_ok_cycle": fresh, "started_at": (now - _dt.timedelta(hours=1)).isoformat(),
+             "trading": True, "version": "x",
+             "restarts": [{"at": (now - _dt.timedelta(hours=30)).isoformat(), "reason": "古い"},
+                          {"at": (now - _dt.timedelta(hours=1)).isoformat(), "reason": "値段が 4分 届かない"}]}
+
+    def find(w):
+        return [f for f in check_all(now, watch=w, live_events=[], accounts=[], live_enabled=True, killed=False,
+                                     paper_paused=True) if f.name == "見張り役の見回り"]
+
+    one = find(watch)
+    assert len(one) == 1 and one[0].state == "info" and "1回" in one[0].text and "4分" in one[0].text
+    many = {**watch, "restarts": [{"at": (now - _dt.timedelta(hours=h)).isoformat(), "reason": "r"} for h in (1, 2, 3)]}
+    assert find(many)[0].state == "warn"
+    assert find({**watch, "restarts": []}) == []
