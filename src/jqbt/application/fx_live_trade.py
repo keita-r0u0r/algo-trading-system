@@ -41,7 +41,8 @@ class LiveConfig:
     accounts: tuple[str, ...] = ("ai", "carry_trend_USD_JPY", "carry_trend_EUR_JPY", "carry_trend_GBP_JPY",
                                  "carry_trend_AUD_JPY", "harness", "jev")
     #: 1口座あたりの数量の上限（通貨）。判断する者が状況に応じて決めた数量を、ここで切る（利用者が決めた: 1,000）
-    max_units: int = 1_000
+    #: 全体の数量の上限（None なら無し。2026-11-12 から利用者の設定どおり。実際は証拠金の余力で減る）
+    max_units: int | None = None
     #: 口座ごとの上限（``max_units`` より小さくする口座だけ）。新しい作り（harness）は、比べるあいだ小さく動かす
     max_units_by_account: tuple[tuple[str, int], ...] = (("harness", 300), ("jev", 300))
     #: 最小の注文数量（GMOコインは各通貨ペア100通貨）
@@ -57,7 +58,8 @@ class LiveConfig:
     leverage_for_entry: float = 20.0
 
     def units_cap(self, account: str) -> int:
-        return min(self.max_units, dict(self.max_units_by_account).get(account, self.max_units))
+        caps = [c for c in (self.max_units, dict(self.max_units_by_account).get(account)) if c is not None]
+        return min(caps) if caps else 10**9
 
 
 @dataclass(frozen=True)

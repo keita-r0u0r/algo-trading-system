@@ -18,9 +18,12 @@ def trades(account, *pnls):
 
 
 def test_sizing_settings_are_clamped_to_the_users_frame():
-    s = ff.parse_settings({"sizing": {"harness": {"max_units": 5000, "max_risk": 0.5}, "ai": {"max_units": 250}}})
-    assert s.sizing_for("harness") == ff.Sizing(1000, 0.05)
+    """数量の上限は無し（2026-11-12）。損失上限は100%まで。100通貨単位。"""
+    s = ff.parse_settings({"sizing": {"harness": {"max_units": 5000, "max_risk": 0.5}, "ai": {"max_units": 250},
+                                      "jev": {"max_units": 50, "max_risk": 3}}})
+    assert s.sizing_for("harness") == ff.Sizing(5000, 0.5)
     assert s.sizing_for("ai") == ff.Sizing(200, 0.05)  # 100通貨単位
+    assert s.sizing_for("jev") == ff.Sizing(100, 1.0)  # 下は100通貨、損失上限は100%まで
     assert ff.parse_settings(None).sizing_for("harness") == ff.Sizing(300, 0.01)
     assert ff.parse_settings(s.to_dict()) == s
 
@@ -68,3 +71,18 @@ def test_time_metrics_are_added_next_to_the_totals():
     assert fz.time_metrics(trades[1:])["yen_per_hour"] < m["yen_per_hour"]  # 24時間で500円は、2時間で100円より遅い
     assert fz.time_metrics([])["yen_per_hour"] is None
     assert "time" in fz.decider_stats([], "ai", 10_000)
+
+
+def test_auto_risk_raises_the_limit_so_the_units_can_be_traded():
+    """1,000通貨より上にしたら、いちばん広い損切りでもその数量を建てられるよう損失上限を上げる。"""
+    # 2,000通貨 × 40pips × 0.01円 = 800円。資金 10,500円の 7.62%（切り上げ）
+    assert ff.auto_risk(2_000, 0.05, 40, 10_500) == 0.0762
+    assert ff.auto_risk(1_000, 0.01, 40, 10_500) == 0.01  # 1,000通貨以下は変えない
+    assert ff.auto_risk(2_000, 0.10, 40, 10_500) == 0.10  # 今の方が大きければ下げない
+    assert ff.auto_risk(2_000, 0.05, 40, 0) == 0.05  # 資金が分からなければ変えない
+    assert ff.auto_risk(100_000, 0.05, 40, 10_500) == 1.0  # 100%で止める
+
+
+def test_ai_proposals_stay_inside_the_old_frame():
+    """AI の見直しの提案は、前からの枠（1,000通貨・5%）の内側だけ。"""
+    assert ff.PROPOSAL_UNITS_RANGE == (100, 1_000) and ff.PROPOSAL_RISK_RANGE == (0.0025, 0.05)

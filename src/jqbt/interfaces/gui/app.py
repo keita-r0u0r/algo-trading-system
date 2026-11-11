@@ -712,6 +712,20 @@ def decider_settings() -> None:
     sizing_panel(current)
 
 
+def sizing_warning(equity: float, leverage_units: int) -> str:
+    """数量の上限を1,000通貨より上にするときの注意。"""
+    lines = ["**1,000通貨より上にするときの注意**",
+             f"- 実際に建てる数量は、レバレッジ20倍と証拠金の余力で自動で減る。今の資金（{equity:,.0f}円）では1回あたり約"
+             f"{leverage_units:,}通貨（ドル円）まで。上限を大きくしても、資金が増えるまでは数量は増えない" if equity else
+             "- 実際に建てる数量は、レバレッジ20倍と証拠金の余力で自動で減る",
+             "- 損失上限が自動で上がるので、1回の損切りで失う額が大きくなる。損失上限10%なら、5連敗で資金の約41%を失う",
+             "- いくつもの判断する者が同時に大きく建てると、証拠金を取り合って維持率が下がる。110%を切ると全部の建玉を"
+             "自動で決済する（11/4 に一度起きた）",
+             "- 急な値動きでは、損切りの値段より悪い値段で決済されることがある。数量が大きいほど、ずれた分の額も大きい",
+             "- AI からの数量の見直しの提案は、これまでどおり1,000通貨・資金の5%の内側でだけ出る"]
+    return "\n".join(lines)
+
+
 def sizing_panel(current) -> None:
     """判断する者ごとの数量の上限と、AI の見直しの提案（適用は利用者が押したときだけ）。"""
     from jqbt.application import fx_filter, fx_sizing
@@ -719,24 +733,53 @@ def sizing_panel(current) -> None:
 
     with st.container(border=True):
         st.markdown("**数量の上限（判断する者ごと）**")
-        st.caption(f"全体の枠は1口座 {fx_filter.UNITS_RANGE[1]:,}通貨・1回の損切りで資金の {fx_filter.RISK_RANGE[1]:.0%} まで。"
-                   "この内側で変えられる。ハーネス＋決まりは、上限のリスクいっぱいで建てる（数量は損切り幅から逆算）")
-        with st.form("sizing_form"):
-            new = {}
-            for name in fx_filter.DEFAULT_SIZING:
-                now = current.sizing_for(name)
-                c1, c2 = st.columns(2)
-                units = c1.number_input(f"{vm.account_label(name)}: 数量の上限（通貨）", min_value=fx_filter.UNITS_RANGE[0],
-                                        max_value=fx_filter.UNITS_RANGE[1], value=now.max_units, step=100, key=f"units-{name}")
-                risk = c2.number_input(f"{vm.account_label(name)}: 1回の損切りで失ってよい資金の割合（%）",
-                                       min_value=fx_filter.RISK_RANGE[0] * 100, max_value=fx_filter.RISK_RANGE[1] * 100,
-                                       value=now.max_risk * 100, step=0.25, key=f"risk-{name}")
-                new[name] = fx_filter.clamp_sizing(units, risk / 100, now)
-            if st.form_submit_button("数量の上限を保存", type="primary"):
-                rt.save_settings(replace(current, updated_at=dt.datetime.now(JST).isoformat(timespec="seconds"),
-                                         sizing=new))
-                flash("数量の上限を保存しました。次の回から効きます")
-                st.rerun()
+        snap = next((e for e in reversed(live_log()) if e.get("kind") == "snapshot"), {})
+        equity = float(live_assets(snap).get("equity") or 0)
+        usd_jpy = quotes().get("USD_JPY") or {}
+        price = (usd_jpy["bid"] + usd_jpy["ask"]) / 2 if usd_jpy else 155.0
+        leverage_units = int(equity * LiveConfig().leverage_for_entry / price) if equity else 0
+        st.caption(f"数量の上限は無し（100通貨単位）。{fx_filter.AUTO_RISK_ABOVE_UNITS:,}通貨より上にすると、その数量を建てられるように"
+                   "「1回の損切りで失ってよい資金の割合」を自動で上げる（入った値は手で直せる）。"
+                   "ハーネス＋決まりは、上限のリスクいっぱいで建てる（数量は損切り幅から逆算）")
+        new = {}
+        for name in fx_filter.DEFAULT_SIZING:
+            now = current.sizing_for(name)
+            units_key, risk_key = f"units-{name}", f"risk-{name}"
+            st.session_state.setdefault(units_key, now.max_units)
+            st.session_state.setdefault(risk_key, round(now.max_risk * 100, 2))
+            stop = rt.reference_stop_pips(name)
+
+            def raise_risk(units_key=units_key, risk_key=risk_key, stop=stop, name=name):
+                before = st.session_state[risk_key] / 100
+                after = fx_filter.auto_risk(int(st.session_state[units_key]), before, stop, equity)
+                st.session_state[risk_key] = round(after * 100, 2)
+                st.session_state[f"auto-{name}"] = after > before
+
+            c1, c2 = st.columns(2)
+            units = c1.number_input(f"{vm.account_label(name)}: 数量の上限（通貨）", min_value=fx_filter.UNITS_RANGE[0],
+                                    step=100, key=units_key, on_change=raise_risk)
+            risk = c2.number_input(f"{vm.account_label(name)}: 1回の損切りで失ってよい資金の割合（%）",
+                                   min_value=fx_filter.RISK_RANGE[0] * 100, max_value=fx_filter.RISK_RANGE[1] * 100,
+                                   step=0.25, key=risk_key)
+            new[name] = fx_filter.clamp_sizing(units, risk / 100, now)
+            worst = units * stop * 0.01
+            by_risk = int(risk / 100 * equity / (stop * 0.01)) if equity else 0
+            parts = [f"損切りがいちばん広い {stop:g} pips のとき、{units:,}通貨の1回の損失は最大 約{worst:,.0f}円"
+                     + (f"（資金の {worst / equity:.1%}）" if equity else "")]
+            if equity:
+                parts.append(f"損失上限 {risk:g}% で建てられるのは約{by_risk:,}通貨まで")
+            if units > fx_filter.AUTO_RISK_ABOVE_UNITS and leverage_units and units > leverage_units:
+                parts.append(f"今の資金ではレバレッジ20倍の上限で約{leverage_units:,}通貨まで（それ以上は自動で減らす）")
+            if st.session_state.pop(f"auto-{name}", False):
+                parts.append("数量に合わせて損失上限を自動で上げた")
+            st.caption("。".join(parts))
+        if any(n.max_units > fx_filter.AUTO_RISK_ABOVE_UNITS for n in new.values()):
+            st.warning(sizing_warning(equity, leverage_units), icon=":material/warning:")
+        if st.button("数量の上限を保存", type="primary", key="save-sizing"):
+            rt.save_settings(replace(current, updated_at=dt.datetime.now(JST).isoformat(timespec="seconds"),
+                                     sizing=new))
+            flash("数量の上限を保存しました。次の回から効きます")
+            st.rerun()
         proposals, answers = rt.read_jsonl(rt.SIZING_PROPOSALS), rt.read_jsonl(rt.SIZING_ANSWERS)
         proposal = fx_sizing.pending(proposals, answers)
         st.markdown("**AI からの数量の見直しの提案**（1日1回。適用を押すまで何も変わらない）")
@@ -751,6 +794,9 @@ def sizing_panel(current) -> None:
             now = dt.datetime.now(JST)
             if a1.button("この提案を適用する", type="primary", icon=":material/check:"):
                 rt.save_settings(fx_sizing.apply(current, proposal, now))
+                for name in fx_filter.DEFAULT_SIZING:  # 入力欄に残った前の値ではなく、適用した値を出す
+                    st.session_state.pop(f"units-{name}", None)
+                    st.session_state.pop(f"risk-{name}", None)
                 rt.append_jsonl(rt.SIZING_ANSWERS, {"id": proposal["id"], "answer": "applied", "at": now.isoformat(timespec="seconds")})
                 flash("提案を適用しました。次の回から効きます")
                 st.rerun()

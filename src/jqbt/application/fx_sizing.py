@@ -83,7 +83,7 @@ def sizing_context(events: list[dict[str, Any]], settings: fx_filter.FxSettings,
         "now_jst": now.strftime("%Y-%m-%d %H:%M"),
         "goal": "利用者の目標は1か月で資金1.5倍。ただし致命的な損（入金額を超える損）は避ける",
         "equity_yen": round(equity), "available_margin_yen": round(available) if available is not None else None,
-        "limits": {"max_units_range": list(fx_filter.UNITS_RANGE), "max_risk_range": list(fx_filter.RISK_RANGE),
+        "limits": {"max_units_range": list(fx_filter.PROPOSAL_UNITS_RANGE), "max_risk_range": list(fx_filter.PROPOSAL_RISK_RANGE),
                    "note": "数量は100通貨単位。全部の判断する者の建玉の証拠金の合計が、取引余力を超えると建てられない"
                            "（1,000通貨のドル円で約6,300円）"},
         "deciders": {name: {"current": {"max_units": settings.sizing_for(name).max_units,
@@ -101,7 +101,8 @@ def checked_changes(data: dict[str, Any], settings: fx_filter.FxSettings) -> lis
         if name not in fx_filter.DEFAULT_SIZING:
             continue
         now = settings.sizing_for(name)
-        new = fx_filter.clamp_sizing(c.get("max_units", now.max_units), c.get("max_risk", now.max_risk), now)
+        new = fx_filter.clamp_sizing(c.get("max_units", now.max_units), c.get("max_risk", now.max_risk), now,
+                                     units_range=fx_filter.PROPOSAL_UNITS_RANGE, risk_range=fx_filter.PROPOSAL_RISK_RANGE)
         if new == now:
             continue
         changes.append({"account": name, "from": {"max_units": now.max_units, "max_risk": now.max_risk},
@@ -139,5 +140,7 @@ def apply(settings: fx_filter.FxSettings, proposal: dict[str, Any], now: dt.date
     sizing = dict(settings.sizing)
     for c in proposal.get("changes") or []:
         default = settings.sizing_for(c["account"])
-        sizing[c["account"]] = fx_filter.clamp_sizing(c["to"]["max_units"], c["to"]["max_risk"], default)
+        sizing[c["account"]] = fx_filter.clamp_sizing(c["to"]["max_units"], c["to"]["max_risk"], default,
+                                                     units_range=fx_filter.PROPOSAL_UNITS_RANGE,
+                                                     risk_range=fx_filter.PROPOSAL_RISK_RANGE)
     return replace(settings, updated_at=now.isoformat(timespec="seconds"), sizing=sizing)
