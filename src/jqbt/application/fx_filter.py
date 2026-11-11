@@ -12,6 +12,8 @@ OFF にした判断する者は新しく建てない（持っている建玉の�
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -55,9 +57,15 @@ class ExitSettings:
     method: str = "chandelier"
 
 
-#: 数量の枠の外側（利用者が決めた: 1口座1,000通貨・1回の損切りで資金の5%まで）。画面でもこの内側でしか変えられない
-UNITS_RANGE = (100, 1_000)
-RISK_RANGE = (0.0025, 0.05)
+#: 数量の枠（利用者が決めた: 2026-11-12 から数量の上限は無し）。実際に建てる数量は、証拠金の余力とレバレッジの上限で減る
+UNITS_RANGE: tuple[int, int | None] = (100, None)
+#: 1回の損切りで失ってよい資金の割合の枠。1,000通貨より上の数量にすると、この中で自動で上げる（手で直せる）
+RISK_RANGE = (0.0025, 1.0)
+#: これより大きい数量の上限にしたら、その数量を建てられるように損失上限を自動で上げる
+AUTO_RISK_ABOVE_UNITS = 1_000
+#: AI の見直しの提案は、前からの枠（1口座1,000通貨・資金の5%）の内側でだけ出させる
+PROPOSAL_UNITS_RANGE: tuple[int, int | None] = (100, 1_000)
+PROPOSAL_RISK_RANGE = (0.0025, 0.05)
 
 
 @dataclass(frozen=True)
@@ -72,7 +80,8 @@ DEFAULT_SIZING = {"ai": Sizing(1_000, 0.05),
                   "harness": Sizing(300, 0.01), "jev": Sizing(300, 0.01)}
 
 
-def clamp_sizing(max_units: Any, max_risk: Any, default: Sizing) -> Sizing:
+def clamp_sizing(max_units: Any, max_risk: Any, default: Sizing, *,
+                 units_range: tuple[int, int | None] = UNITS_RANGE, risk_range: tuple[float, float] = RISK_RANGE) -> Sizing:
     """枠の内側に収める（100通貨単位）。読めない値は既定。"""
     try:
         units = int(round(float(max_units) / 100) * 100)
@@ -82,7 +91,28 @@ def clamp_sizing(max_units: Any, max_risk: Any, default: Sizing) -> Sizing:
         risk = float(max_risk)
     except (TypeError, ValueError):
         risk = default.max_risk
-    return Sizing(min(UNITS_RANGE[1], max(UNITS_RANGE[0], units)), round(min(RISK_RANGE[1], max(RISK_RANGE[0], risk)), 4))
+    units = max(units_range[0], units)
+    if units_range[1] is not None:
+        units = min(units_range[1], units)
+    return Sizing(units, round(min(risk_range[1], max(risk_range[0], risk)), 4))
+
+
+def risk_needed(units: float, stop_pips: float, equity: float, pip: float = 0.01) -> float | None:
+    """その数量を、その損切り幅で建てるのに要る損失上限（資金の割合）。資金が分からなければ None。"""
+    if equity <= 0 or stop_pips <= 0:
+        return None
+    return units * stop_pips * pip / equity
+
+
+def auto_risk(units: int, current: float, stop_pips: float, equity: float) -> float:
+    """数量の上限を1,000通貨より上にしたら、その数量を建てられるように損失上限を上げる（下げはしない）。
+
+    1,000通貨以下なら今の値のまま。損切り幅は判断する者のいちばん広い幅で見る（狭いときは、もっと小さい損失で建つ）。
+    """
+    need = risk_needed(units, stop_pips, equity)
+    if units <= AUTO_RISK_ABOVE_UNITS or need is None:
+        return current
+    return round(min(RISK_RANGE[1], max(current, math.ceil(need * 10_000) / 10_000)), 4)
 
 
 @dataclass(frozen=True)

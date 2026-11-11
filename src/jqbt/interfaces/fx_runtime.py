@@ -1020,12 +1020,23 @@ def sync_live() -> None:
         print(f"  実際の約定を読めませんでした: {type(exc).__name__}")
 
 
+def reference_stop_pips(name: str) -> float:
+    """判断する者が使う、いちばん広い損切り幅（pips）。数量の上限から損失上限を自動で決めるときに使う。"""
+    if name == "jev":
+        return JEV_RULES.max_stop_pips
+    if name == "harness":
+        return HARNESS.max_stop_pips
+    if name.startswith("carry_trend"):
+        return float(CARRY_STOP)
+    return TradingFrame(symbols=SYMBOLS, risk=RISK_PROFILES["live"]).max_stop_pips  # AI は枠の広さまで決められる
+
+
 def trade_live(ctx: "Context") -> bool:
     """実際の口座で、判断する者ごとに、実際の建玉を見て判断し、発注する。口座に届かなかったら False。"""
     session = LiveSession.open()
     if session is None:
         return False
-    # 数量の上限は画面の設定（全体の枠 LiveConfig.max_units の内側）
+    # 数量の上限は画面の設定（2026-11-12 から全体の枠は無し。実際は証拠金の余力とレバレッジ20倍で減る）
     session.config = replace(session.config, max_units_by_account=tuple(
         (name, ctx.settings.sizing_for(name).max_units) for name in session.config.accounts))
     intents: list[Intent] = []
@@ -1042,7 +1053,9 @@ def trade_live(ctx: "Context") -> bool:
         switched_on = stage == "live"
         if not switched_on and view.position is None:
             continue  # 画面で止めている（建玉があれば、決済の判断だけは続ける）
-        account_frame = ctx.live_frame
+        # 1回の損切りで失ってよい割合は、画面で決めたこの判断する者の上限（リスクの度合い live の5%では切らない）
+        account_frame = replace(ctx.live_frame, risk=replace(ctx.live_frame.risk,
+                                                             risk_per_trade=ctx.settings.sizing_for(name).max_risk))
         for decision, reason, extra in decide(name, view, ctx, session.log + session.events, live=True):
             equity = session.equity
             cap = ctx.settings.sizing_for(name).max_risk

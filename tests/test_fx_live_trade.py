@@ -43,17 +43,26 @@ def test_open_keeps_decided_size_and_stop_and_take_distance():
     assert action.side == "BUY" and action.stop_pips == 25.0 and action.take_pips == 50.0
 
 
-def test_open_is_capped_to_max_units():
+def test_open_is_capped_to_the_accounts_max_units():
+    """数量の上限は判断する者ごとの設定（画面）。全体の1,000通貨の枠は無くなった（2026-11-12）。"""
     big = Intent(**{**OPEN_AI.__dict__, "units": 5_000.0})
-    [action] = run_plan([big], available=100_000.0)
+    capped = LiveConfig(enabled=True, max_units_by_account=(("ai", 1_000),))
+    [action] = run_plan([big], config=capped, available=100_000.0)
     assert isinstance(action, Open) and action.size == 1_000
+
+
+def test_open_above_1000_when_the_setting_allows_it():
+    big = Intent(**{**OPEN_AI.__dict__, "units": 2_500.0})
+    wide = LiveConfig(enabled=True, max_units_by_account=(("ai", 3_000),))
+    [action] = run_plan([big], config=wide, available=100_000.0)
+    assert isinstance(action, Open) and action.size == 2_500
 
 
 def test_harness_is_capped_smaller_while_compared():
     big = Intent(**{**OPEN_AI.__dict__, "account": "harness", "units": 666.0})
     [action] = run_plan([big], available=100_000.0)
     assert isinstance(action, Open) and action.size == 300 and action.account == "harness"
-    assert ON.units_cap("ai") == 1_000
+    assert ON.units_cap("ai") == 10**9  # 設定が無ければ上限なし（証拠金の余力で減る）
 
 
 def test_open_shrinks_to_available_margin():
