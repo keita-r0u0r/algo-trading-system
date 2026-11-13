@@ -277,3 +277,31 @@ def test_decision_fields_fill_plan_while_holding_and_rules():
     assert rows[2]["通ったか"] == "注文なし（様子見）" and rows[2]["保有の目安"] == "条件が続く限り"
     assert rows[3]["建玉の状態"].startswith("含み +5.2 pips（最大 +9.0）") and rows[3]["決済の手法"] == "chandelier"
     assert "閉じる条件" not in rows[4] and rows[4]["通ったか"] == "注文なし（様子見）"  # 閉じたあとは計画を出さない
+
+
+def test_close_kinds_tell_stop_take_and_forced_close_apart():
+    """GMO側で決済されたものを、約定の値段と置いた損切り・利確の値段で見分ける。"""
+    def trade(pid, price, stop, take, close_price, gone=True):
+        ev = [{"kind": "live_open", "position_id": pid, "price": price, "account": "jev"},
+              {"kind": "live_protect", "position_id": pid, "stop": stop, "take": take}]
+        if gone:
+            ev.append({"kind": "live_gone", "position_id": pid})
+        if close_price is not None:
+            ev.append({"kind": "execution", "settleType": "CLOSE", "positionId": pid, "price": str(close_price)})
+        return ev
+
+    events = (trade(1, 150.00, 149.88, 150.36, 149.877)      # 損切り（0.3 pips 滑った）
+              + trade(2, 150.00, 149.88, 150.36, 150.36)     # 利確
+              + trade(3, 150.00, 149.88, 150.36, 149.20)     # どちらからも離れている
+              + trade(4, 150.00, 149.88, None, None)         # 約定がまだ届いていない
+              + trade(5, 150.00, 149.88, None, 150.10, gone=False)
+              + [{"kind": "live_close", "position_id": 5, "reason": "降りる線"}]
+              + trade(6, 150.00, 149.88, None, 149.50, gone=False)
+              + [{"kind": "live_close", "position_id": 6, "reason": "致命的な損失を防ぐ: 維持率"}])
+    kinds = vm.close_kinds(events)
+    assert kinds[1] == "損切りに当たった"
+    assert kinds[2] == "利確に当たった"
+    assert "強制ロスカットの可能性" in kinds[3]
+    assert "確かめている" in kinds[4]
+    assert kinds[5] == "システムが閉じた"
+    assert kinds[6] == "維持率の安全装置で決済した"

@@ -1335,9 +1335,16 @@ def live_overview() -> None:
         labels = {"live_open": ("建てた", "ok"), "live_close": ("決済した", "info"), "live_gone": ("GMO側で決済", "info"),
                   "live_fatal": ("致命的な損失を防いだ", "bad"), "live_error": ("エラー", "bad"),
                   "live_skip": ("見送り", "warn"), "live_decision": ("判断", "info")}
+        kinds = vm.close_kinds(events)
+        pnl = {int(e["positionId"]): float(e.get("lossGain") or 0) + float(e.get("settledSwap") or 0) for e in events
+               if e.get("kind") == "execution" and e.get("settleType") == "CLOSE" and e.get("positionId") is not None}
         for e in reversed(activity):
             text, kind = labels[e["kind"]]
             detail = e.get("reason") or e.get("error") or e.get("note") or ""
+            if e["kind"] == "live_gone":
+                pid = int(e.get("position_id") or 0)
+                detail = kinds.get(pid, detail) + (f"（{pnl[pid]:+,.0f}円）" if pid in pnl else "")
+                kind = "bad" if "強制" in detail else ("ok" if "利確" in detail else "info")
             if e["kind"] == "live_open":
                 detail = f"{vm.PAIR_LABELS.get(e.get('symbol'), e.get('symbol'))} {e.get('side')} {e.get('size')} @ {e.get('price')}"
             if e["kind"] == "live_decision":
@@ -1405,12 +1412,14 @@ def page_trades() -> None:
 def live_trades() -> None:
     events = live_log()
     owners = position_accounts(events)
+    kinds = vm.close_kinds(events)
     rows = [{"時刻": e["at"][5:16].replace("T", " "),
              "判断する者": vm.account_label(owners.get(int(e.get("positionId") or 0), "")) or "（手で建てた）",
              "通貨": vm.PAIR_LABELS.get(e.get("symbol"), e.get("symbol")), "売買": "買い" if e.get("side") == "BUY" else "売り",
              "新規/決済": "新規" if e.get("settleType") == "OPEN" else "決済", "数量": float(e.get("size") or 0),
              "値段": float(e.get("price") or 0), "損益": float(e.get("lossGain") or 0), "手数料": float(e.get("fee") or 0),
-             "スワップ": float(e.get("settledSwap") or 0), "ずれ（pips）": e.get("slippage_pips")}
+             "スワップ": float(e.get("settledSwap") or 0), "ずれ（pips）": e.get("slippage_pips"),
+             "閉じ方": kinds.get(int(e.get("positionId") or 0), "") if e.get("settleType") == "CLOSE" else ""}
             for e in events if e.get("kind") == "execution"]
     if not rows:
         st.info("まだ約定はありません", icon=":material/hourglass_empty:")

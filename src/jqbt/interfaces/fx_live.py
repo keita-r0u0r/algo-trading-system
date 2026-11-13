@@ -155,7 +155,7 @@ class LiveSession:
             for p in gone_positions(session.book, open_ids):
                 session.events.append({"kind": "live_gone", "at": now, "account": p.account,
                                        "position_id": p.position_id,
-                                       "note": "GMOコイン側で決済された（損切り・利確・ロスカット）"})
+                                       "note": "GMOコイン側で決済された（損切り・利確・強制ロスカットのどれかは、決済の約定の値段で見分けて画面に出す）"})
                 del session.book[p.account]
             assets = trader.assets()
             session.assets = assets[0] if isinstance(assets, list) and assets else (assets or {})

@@ -355,6 +355,47 @@ def harness_reason(e: dict[str, Any]) -> str:
     return str(e.get("note") or "")
 
 
+def close_kinds(events: Sequence[dict[str, Any]]) -> dict[int, str]:
+    """決済した建玉ごとの、閉じ方（建玉ID → 文）。
+
+    システムが閉じたもの以外は「GMO側で決済」としか分からないので、決済の約定の値段を、建てたときに GMO 側に置いた
+    損切り・利確の値段（最後に置き直したもの）と比べて見分ける。どちらからも離れていれば、強制ロスカットなどの可能性。
+    """
+    opens = {int(e["position_id"]): e for e in events if e.get("kind") == "live_open" and e.get("position_id")}
+    protect = {int(e["position_id"]): e for e in events if e.get("kind") == "live_protect" and e.get("position_id")}
+    by_system = {int(e["position_id"]) for e in events if e.get("kind") == "live_close" and e.get("position_id")}
+    fatal = {int(e["position_id"]) for e in events
+             if e.get("kind") == "live_close" and e.get("position_id") and "致命的" in str(e.get("reason", ""))}
+    gone = {int(e["position_id"]) for e in events if e.get("kind") == "live_gone" and e.get("position_id")}
+    fills = {int(e["positionId"]): e for e in events
+             if e.get("kind") == "execution" and e.get("settleType") == "CLOSE" and e.get("positionId") is not None}
+    out: dict[int, str] = {}
+    for pid in by_system | gone | set(fills):
+        if pid in fatal:
+            out[pid] = "維持率の安全装置で決済した"
+        elif pid in by_system:
+            out[pid] = "システムが閉じた"
+        elif pid not in fills:
+            out[pid] = "GMO側で決済（約定を確かめている）"
+        else:
+            out[pid] = _gmo_close_kind(float(fills[pid].get("price") or 0), opens.get(pid), protect.get(pid))
+    return out
+
+
+def _gmo_close_kind(price: float, opened: dict[str, Any] | None, protect: dict[str, Any] | None) -> str:
+    stop, take = (protect or {}).get("stop"), (protect or {}).get("take")
+    entry = float((opened or {}).get("price") or 0)
+    if not price or (stop is None and take is None):
+        return "GMO側で決済（損切り・利確の値段が記録に無い）"
+    width = abs(entry - float(stop)) if stop is not None and entry else 0.0
+    tolerance = max(0.03, 0.25 * width)  # 3 pips か損切り幅の4分の1まで（滑りの分）
+    if stop is not None and abs(price - float(stop)) <= tolerance:
+        return "損切りに当たった"
+    if take is not None and abs(price - float(take)) <= tolerance:
+        return "利確に当たった"
+    return "GMO側で決済（損切り・利確の値段と違う。強制ロスカットの可能性）"
+
+
 def decider_scorecard(events: Sequence[dict[str, Any]], account: str) -> dict[str, Any]:
     """判断する者の実際の成績。勝率より、1回の勝ちの大きさと、乗った含み益をどれだけ残せたかを先に見る。"""
     opens = {int(e["position_id"]): e for e in events
