@@ -736,7 +736,7 @@ resource "google_monitoring_alert_policy" "watcher_alert" {
   conditions {
     display_name = "見張り役の健康診断が異常を書いた"
     condition_matched_log {
-      filter = "resource.type=\"gce_instance\" AND jsonPayload.message:\"JQBT_ALERT\""
+      filter = "resource.type=\"gce_instance\" AND NOT logName:\"cos_containers\" AND jsonPayload.message:\"JQBT_ALERT\""
       label_extractors = {
         message = "EXTRACT(jsonPayload.message)"
       }
@@ -758,7 +758,7 @@ resource "google_monitoring_alert_policy" "watcher_alert" {
 resource "google_logging_metric" "watcher_heartbeat" {
   count  = var.fx_watch_enabled ? 1 : 0
   name   = "algo-trading/watcher-heartbeat"
-  filter = "resource.type=\"gce_instance\" AND jsonPayload.message:\"JQBT_HEARTBEAT\""
+  filter = "resource.type=\"gce_instance\" AND NOT logName:\"cos_containers\" AND jsonPayload.message:\"JQBT_HEARTBEAT\""
   metric_descriptor {
     metric_kind = "DELTA"
     value_type  = "INT64"
