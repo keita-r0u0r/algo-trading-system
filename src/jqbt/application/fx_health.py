@@ -164,7 +164,7 @@ def order_findings(live_events: Sequence[dict[str, Any]], now: dt.datetime) -> l
         first = _at(closes[0].get("at")) if closes else None
         if first is not None and now - first >= CLOSE_STUCK:
             minutes = (now - first).total_seconds() / 60
-            out.append(Finding("GMOへの注文", "bad",
+            out.append(Finding(f"閉じる判断（{account}）", "bad",
                                f"{account} は {first:%m-%d %H:%M} から閉じると判断しているのに、{p.symbol} の建玉が{minutes:.0f}分残っている",
                                "決まりどおりに閉じられていない。建玉は GMOコイン側の損切り・利確だけで守られている",
                                "上のエラーの「やること」を見る。無ければ Claude に伝える"))

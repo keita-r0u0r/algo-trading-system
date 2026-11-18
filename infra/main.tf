@@ -10,7 +10,7 @@ data "google_project" "this" {}
 
 locals {
   name     = "algo-trading"
-  services = ["run", "artifactregistry", "cloudbuild", "iap", "aiplatform", "secretmanager", "storage", "cloudscheduler", "compute"]
+  services = ["run", "artifactregistry", "cloudbuild", "iap", "aiplatform", "secretmanager", "storage", "cloudscheduler", "compute", "monitoring", "logging"]
   image    = "${var.region}-docker.pkg.dev/${var.project}/${google_artifact_registry_repository.images.repository_id}/gui"
   # 売買をするもの（ジョブ・見張り役）だけが値を読む秘密情報。画面は有無だけを見る（値は読めない）。
   # IAP の OAuth のシークレットは、反映する人（OpenTofu）だけが読む
@@ -711,4 +711,83 @@ resource "google_compute_instance" "watcher" {
     google_secret_manager_secret_iam_member.watcher_secrets,
     google_project_iam_member.watcher_ai,
   ]
+}
+
+# --- 異常の知らせ（メール） ---------------------------------------------------------
+# 見張り役が5分ごとに健康診断を回し、異常を JQBT_ALERT の印付きでログに書く（application/fx_alerts.py）。
+# その行を見つけたらメールを送る。見張り役そのものが止まったときは、5分ごとの生きている印（JQBT_HEARTBEAT）が
+# 15分途絶えたことで知らせる（止まった見張り役は自分では知らせられないため）。
+# （2026-11-17〜18: 未同意の規約で注文が13時間はじかれたが、画面を開くまで誰も気づけなかった）
+
+resource "google_monitoring_notification_channel" "email" {
+  count        = var.alert_email == "" ? 0 : 1
+  display_name = "algo-trading: 異常の知らせ"
+  type         = "email"
+  labels = {
+    email_address = var.alert_email
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_monitoring_alert_policy" "watcher_alert" {
+  count        = length(google_monitoring_notification_channel.email)
+  display_name = "algo-trading: 異常（健康診断）"
+  combiner     = "OR"
+  conditions {
+    display_name = "見張り役の健康診断が異常を書いた"
+    condition_matched_log {
+      filter = "resource.type=\"gce_instance\" AND jsonPayload.message:\"JQBT_ALERT\""
+      label_extractors = {
+        message = "EXTRACT(jsonPayload.message)"
+      }
+    }
+  }
+  alert_strategy {
+    notification_rate_limit {
+      period = "300s"
+    }
+    auto_close = "1800s"
+  }
+  notification_channels = [google_monitoring_notification_channel.email[0].id]
+  documentation {
+    content   = "$${log.extracted_label.message}\n\n詳しくは操作盤（画面）の健康診断で見られる。"
+    mime_type = "text/markdown"
+  }
+}
+
+resource "google_logging_metric" "watcher_heartbeat" {
+  count  = var.fx_watch_enabled ? 1 : 0
+  name   = "algo-trading/watcher-heartbeat"
+  filter = "resource.type=\"gce_instance\" AND jsonPayload.message:\"JQBT_HEARTBEAT\""
+  metric_descriptor {
+    metric_kind = "DELTA"
+    value_type  = "INT64"
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_monitoring_alert_policy" "watcher_silent" {
+  count        = var.fx_watch_enabled ? length(google_monitoring_notification_channel.email) : 0
+  display_name = "algo-trading: 見張り役が止まった"
+  combiner     = "OR"
+  conditions {
+    display_name = "見張り役の生きている印が15分途絶えた"
+    condition_absent {
+      filter   = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.watcher_heartbeat[0].name}\" AND resource.type=\"gce_instance\""
+      duration = "900s"
+      aggregations {
+        alignment_period     = "300s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM" # 仮想マシンを作り直しても（別の ID になっても）途絶えたと見なさない
+      }
+    }
+  }
+  alert_strategy {
+    auto_close = "1800s"
+  }
+  notification_channels = [google_monitoring_notification_channel.email[0].id]
+  documentation {
+    content   = "見張り役（GCE の algo-trading-watcher）の生きている印が15分届いていない。仮想マシンかコンテナが止まっている。\n\n建玉は GMOコイン側の損切り・利確で守られている。Claude に「見張り役が止まっている」と伝える。"
+    mime_type = "text/markdown"
+  }
 }
