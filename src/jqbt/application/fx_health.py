@@ -113,6 +113,64 @@ def decider_health(events: Sequence[dict[str, Any]], name: str, now: dt.datetime
     return {**result, "state": "ok", "text": "動いている"}
 
 
+#: GMOコインのエラーのうち、待っても直らない（利用者がやることがある）もの。(何が起きているか, やること)
+BLOCKING_ERRORS = {
+    "ERR-5014": ("GMOコインに未同意の規約（書面）があり、注文が全部はじかれている",
+                 "GMOコインの会員ページ（ウェブ）にログインし、未同意の書面に同意する。同意すれば次の回から注文が通る"),
+    "ERR-5012": ("APIキーの権限か IP の制限で、注文・照会がはじかれている",
+                 "GMOコインの API キーの設定で、注文の権限と IP 制限（136.64.73.92）を確かめる"),
+    "ERR-201": ("取引余力が足りず、注文がはじかれている", "建玉を減らすか入金する。続くなら Claude に伝える"),
+}
+#: 閉じると判断したのに、この長さ建玉が残っていたら異常（注文が通っていない）
+CLOSE_STUCK = dt.timedelta(minutes=10)
+
+
+def order_findings(live_events: Sequence[dict[str, Any]], now: dt.datetime) -> list[Finding]:
+    """GMOコインが注文を受け付けているか。判断が正常でも、注文がはじかれていれば取引できていない。
+
+    （2026-11-17〜18: 未同意の規約で注文が13時間・184回はじかれたが、健康診断は「判断できている」ので正常のままだった）
+    """
+    from .fx_live_trade import book_from_events
+
+    out: list[Finding] = []
+    errors = [e for e in live_events if e.get("kind") in ("live_error", "error")
+              and (t := _at(e.get("at"))) and now - t <= ERROR_WINDOW]
+    if errors:
+        last = errors[-1]
+        text = str(last.get("error") or last.get("errors") or "")
+        last_ok = max((e.get("at", "") for e in live_events if e.get("kind") in ("live_open", "live_close")), default="")
+        failing = [e for e in errors if e.get("at", "") > last_ok]  # 最後に注文が通ったあとのエラーだけが、今も続いている
+        code = next((c for c in BLOCKING_ERRORS if c in text), None) if failing else None
+        if not failing:
+            out.append(Finding("口座", "info", f"直近1時間に{len(errors)}回エラーがあったが、そのあと注文は通った（最後: {text[:60]}）",
+                               "なし（解決した）", "なし"))
+        elif code:
+            what, action = BLOCKING_ERRORS[code]
+            out.append(Finding("GMOへの注文", "bad", f"{what}（直近1時間に{len(errors)}回。{code}）",
+                               "新しく建てることも、閉じることもできない。建玉は GMOコイン側の損切り・利確だけで守られている",
+                               action))
+        elif len(failing) >= 3:
+            out.append(Finding("GMOへの注文", "bad", f"注文・照会のエラーが続いている（直近1時間に{len(errors)}回。最後: {text[:80]}）",
+                               "取引できていないおそれ。建玉は GMOコイン側の損切り・利確だけで守られている",
+                               "エラーの文を Claude に伝える"))
+        else:
+            out.append(Finding("口座", "warn", f"直近1時間に{len(errors)}回エラー（最後: {text[:80]}）",
+                               "その回は照会・発注ができなかった。次の回でやり直す", "続くようなら Claude に伝える"))
+    # 閉じると判断したのに、建玉が残っている
+    events = list(live_events)
+    for account, p in book_from_events(events).items():
+        closes = [e for e in events if e.get("kind") == "live_decision" and e.get("account") == account and e.get("approved")
+                  and (e.get("decision") or {}).get("action") == "close" and e.get("at", "") >= (p.opened_at or "")]
+        first = _at(closes[0].get("at")) if closes else None
+        if first is not None and now - first >= CLOSE_STUCK:
+            minutes = (now - first).total_seconds() / 60
+            out.append(Finding("GMOへの注文", "bad",
+                               f"{account} は {first:%m-%d %H:%M} から閉じると判断しているのに、{p.symbol} の建玉が{minutes:.0f}分残っている",
+                               "決まりどおりに閉じられていない。建玉は GMOコイン側の損切り・利確だけで守られている",
+                               "上のエラーの「やること」を見る。無ければ Claude に伝える"))
+    return out
+
+
 def check_all(now: dt.datetime, *, watch: dict[str, Any], live_events: Sequence[dict[str, Any]],
               accounts: Sequence[str], live_enabled: bool, killed: bool, paper_paused: bool,
               calendar: dict[str, Any] | None = None, market_status: str | None = None,
@@ -203,13 +261,7 @@ def check_all(now: dt.datetime, *, watch: dict[str, Any], live_events: Sequence[
         findings.append(Finding("口座", "bad", f"GMOコインの口座を照会できない（{str(ready.get('note', ''))[:80]}）",
                                 "判断が発注に届かない。建玉は GMOコイン側の損切り・利確で守られている",
                                 "ERR-5012 ならキーの権限か IP 制限。それ以外は Claude に伝える"))
-    errors = [e for e in live_events if e.get("kind") in ("live_error", "error")
-              and (t := _at(e.get("at"))) and now - t <= ERROR_WINDOW]
-    if errors:
-        last = errors[-1]
-        text = str(last.get("error") or last.get("errors") or "")[:80]
-        findings.append(Finding("口座", "warn", f"直近1時間に{len(errors)}回エラー（最後: {text}）",
-                                "その回は照会・発注ができなかった。次の回でやり直す", "続くようなら Claude に伝える"))
+    findings += order_findings(live_events, now)
 
     if calendar is not None and is_open:
         fetched = _at(calendar.get("fetched_at"))

@@ -166,3 +166,65 @@ def test_self_restarts_are_reported():
     many = {**watch, "restarts": [{"at": (now - _dt.timedelta(hours=h)).isoformat(), "reason": "r"} for h in (1, 2, 3)]}
     assert find(many)[0].state == "warn"
     assert find({**watch, "restarts": []}) == []
+
+
+# --- GMO が注文を受け付けているか（2026-11-17〜18 の未同意の規約） --------------------------------
+def _orders_now():
+    import datetime as _dt
+    return _dt.datetime(2026, 11, 18, 11, 0, tzinfo=_dt.timezone(_dt.timedelta(hours=9)))
+
+
+def _err(minutes_ago, text):
+    import datetime as _dt
+    return {"kind": "live_error", "at": (_orders_now() - _dt.timedelta(minutes=minutes_ago)).isoformat(), "account": "jev",
+            "error": text}
+
+
+def test_unsigned_agreement_is_reported_as_blocking():
+    from jqbt.application.fx_health import order_findings
+
+    events = [_err(m, "ERR-5014: One or more agreements are unsigned.") for m in (20, 15, 10, 5)]
+    [f] = order_findings(events, _orders_now())
+    assert f.state == "bad" and "未同意の規約" in f.text and "ERR-5014" in f.text
+    assert "同意する" in f.action and "閉じることもできない" in f.impact
+
+
+def test_repeated_unknown_errors_are_bad_and_a_single_one_is_a_warning():
+    from jqbt.application.fx_health import order_findings
+
+    [one] = order_findings([_err(5, "ERR-9999: something")], _orders_now())
+    assert one.state == "warn"
+    [many] = order_findings([_err(m, "ERR-9999: something") for m in (15, 10, 5)], _orders_now())
+    assert many.state == "bad" and "続いている" in many.text
+
+
+def test_close_decision_that_does_not_go_through_is_reported():
+    import datetime as _dt
+
+    from jqbt.application.fx_health import order_findings
+
+    now = _orders_now()
+    at = lambda m: (now - _dt.timedelta(minutes=m)).isoformat()  # noqa: E731
+    opened = [{"kind": "live_open", "at": at(600), "account": "jev", "symbol": "EUR_JPY", "side": "SELL", "size": 316,
+               "position_id": 1, "price": 176.423},
+              {"kind": "live_protect", "at": at(600), "account": "jev", "position_id": 1, "stop": 176.594, "take": None}]
+    close = lambda m: {"kind": "live_decision", "at": at(m), "account": "jev", "approved": True,  # noqa: E731
+                       "decision": {"action": "close"}}
+    stuck = order_findings(opened + [close(30), close(25), close(5)], now)
+    assert len(stuck) == 1 and stuck[0].state == "bad" and "30分残っている" in stuck[0].text
+    assert order_findings(opened + [close(5)], now) == []  # 判断してすぐは待つ
+    done = opened + [close(30), {"kind": "live_close", "at": at(28), "account": "jev", "position_id": 1}]
+    assert order_findings(done, now) == []
+
+
+def test_errors_before_a_successful_order_are_resolved():
+    import datetime as _dt
+
+    from jqbt.application.fx_health import order_findings
+
+    now = _orders_now()
+    events = [_err(m, "ERR-5014: One or more agreements are unsigned.") for m in (30, 20)]
+    events.append({"kind": "live_close", "at": (now - _dt.timedelta(minutes=10)).isoformat(), "account": "jev",
+                   "position_id": 1})
+    [f] = order_findings(events, now)
+    assert f.state == "info" and "注文は通った" in f.text
