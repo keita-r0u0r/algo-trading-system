@@ -82,3 +82,9 @@ variable "fx_watch_enabled" {
   type        = bool
   default     = false
 }
+
+variable "alert_email" {
+  description = "異常を知らせるメールの送り先（空なら知らせない）。個人のアドレスなので terraform.tfvars にだけ書く"
+  type        = string
+  default     = ""
+}

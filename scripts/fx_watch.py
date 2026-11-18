@@ -12,6 +12,7 @@
     記録は state/fx_scalp.jsonl。値段そのものも state/ticks/日付/時.csv.gz に残す（あとでロジックを試し直すため）
   * 値段が SILENCE_SECONDS（120秒）届かなければ、接続が黙って切れたとみなしてつなぎ直す
   * 見回りのスレッドが、固まったと見たら（application/fx_watchdog.py）自分で終了する。systemd が起動し直す
+  * 5分ごとに健康診断を回し、異常は印（JQBT_ALERT）を付けてログに書く。Cloud Monitoring がメールで知らせる
   * 1分ごとに生きている印を state/fx_watch.json に書く。口座に届いた回が新しい間、ジョブは実際の売買をしない（ペーパーだけ）
 
 環境変数: GCP_PROJECT, STATE_BUCKET, FX_WATCH_TRADES（true で実際の売買もする）, FX_LIVE_ENABLED ほか
@@ -35,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from jqbt.application import fx_scalp  # noqa: E402
 from jqbt.application.fx_health import market_open  # noqa: E402
 from jqbt.application.fx_watchdog import WatchdogConfig, reason_to_restart  # noqa: E402
+from jqbt.application.fx_alerts import HEARTBEAT, alerts_to_send, log_lines  # noqa: E402
 from jqbt.application.fx_watch import (  # noqa: E402
     PriceHistory, WatchConfig, next_message, reason_to_wake, watch_snapshot,
 )
@@ -195,9 +197,13 @@ def watchdog(hb: Heartbeat, on_restart, *, config: WatchdogConfig = WatchdogConf
     本体（asyncio）が固まっても動くよう、別のスレッドで回す。理由を残す処理が固まっても、10秒で見切って終了する。
     """
     open_since: dt.datetime | None = None
+    last_heartbeat = 0.0
     while True:
         time.sleep(every)
         now = dt.datetime.now(JST)
+        if time.monotonic() - last_heartbeat >= 300:  # 生きている印（途絶えたら Cloud Monitoring がメールで知らせる）
+            last_heartbeat = time.monotonic()
+            print(f"{HEARTBEAT} {now:%H:%M:%S}", flush=True)
         open_since = (open_since or now) if market_open(now) else None
         reason = reason_to_restart(now, started_at=hb.started_at, open_since=open_since, last_tick=hb.last_tick,
                                    cycle_started=hb.cycle_started, last_ok_cycle=hb.last_ok_cycle, config=config)
@@ -207,6 +213,22 @@ def watchdog(hb: Heartbeat, on_restart, *, config: WatchdogConfig = WatchdogConf
             note.start()
             note.join(10)
             os._exit(1)
+
+
+def health_alerts(state: dict, now: dt.datetime) -> list[str]:
+    """健康診断を回して、メールで知らせる行（ログに書く）を返す。送った記録は state["alerts_sent"] に残す。"""
+    from jqbt.application.fx_health import check_all
+    from jqbt.application.fx_live_trade import LiveConfig
+    from jqbt.infrastructure import fx_live_log
+    from jqbt.interfaces import fx_runtime as rt
+
+    settings, accounts = rt.load_settings(), LiveConfig().accounts
+    findings = check_all(now, watch=state, live_events=fx_live_log.load(), accounts=accounts,
+                         not_live=[n for n in accounts if settings.stage(n) != "live"],
+                         live_enabled=os.environ.get("FX_LIVE_ENABLED", "").lower() == "true",
+                         killed=(rt.STATE / "KILL_fx_live").exists(), paper_paused=False)
+    alerts, state["alerts_sent"] = alerts_to_send(findings, state.get("alerts_sent") or {}, now)
+    return log_lines(alerts)
 
 
 def current_positions(state_dir: Path) -> list[dict]:
@@ -263,13 +285,15 @@ async def watch(dry_run: bool) -> None:
     last_wake: dt.datetime | None = None
     fired: set[str] = set()
     peaks: dict[str, float] = {}
-    last_beat = last_check = last_positions = 0.0
+    last_beat = last_check = last_positions = last_alerts = 0.0
     next_periodic = time.monotonic()
     busy = False
     hb = Heartbeat(dt.datetime.now(JST))
     if cloud:  # 前に自分で起動し直した記録を引き継ぐ（画面と健康診断で見る）
         try:
-            state["restarts"] = list(cloud.read_json("state/fx_watch.json").get("restarts") or [])[-20:]
+            previous = cloud.read_json("state/fx_watch.json")
+            state["restarts"] = list(previous.get("restarts") or [])[-20:]
+            state["alerts_sent"] = dict(previous.get("alerts_sent") or {})  # 起動し直しても、同じ異常を送り直しすぎない
         except Exception as exc:  # noqa: BLE001  読めなくても見張りは始める
             print(f"前の見張り役の記録を読めなかった: {type(exc).__name__}: {exc}", flush=True)
 
@@ -361,6 +385,13 @@ async def watch(dry_run: bool) -> None:
                                 await asyncio.to_thread(cloud.upload, name, data, "application/gzip")
                         except Exception as exc:  # noqa: BLE001  上げられなくても、次の回でやり直す
                             print(f"短期売買の記録・値段の記録を上げられなかった: {type(exc).__name__}: {exc}", flush=True)
+                        if trades and clock - last_alerts >= 300:  # 5分ごとに健康診断。異常はメールで知らせる
+                            last_alerts = clock
+                            try:
+                                for line in await asyncio.to_thread(health_alerts, state, now):
+                                    print(line, flush=True)
+                            except Exception as exc:  # noqa: BLE001  知らせられなくても見張りは止めない
+                                print(f"健康診断を回せなかった: {type(exc).__name__}: {exc}", flush=True)
                         await asyncio.to_thread(cloud.write_json, "state/fx_watch.json", state)
         except Exception as exc:  # 切れた・長く届かない（SilentFeed）なら、少し待ってつなぎ直す
             state["reconnects"] += 1
