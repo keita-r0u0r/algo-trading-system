@@ -228,3 +228,19 @@ def test_errors_before_a_successful_order_are_resolved():
                    "position_id": 1})
     [f] = order_findings(events, now)
     assert f.state == "info" and "注文は通った" in f.text
+
+
+def test_many_restarts_in_a_day_are_bad():
+    import datetime as _dt
+
+    from jqbt.application.fx_health import check_all
+
+    jst = _dt.timezone(_dt.timedelta(hours=9))
+    now = _dt.datetime(2026, 11, 25, 23, 40, tzinfo=jst)
+    fresh = (now - _dt.timedelta(seconds=10)).isoformat()
+    watch = {"last_tick": fresh, "last_ok_cycle": fresh, "started_at": (now - _dt.timedelta(minutes=5)).isoformat(),
+             "trading": True, "version": "x",
+             "restarts": [{"at": (now - _dt.timedelta(hours=h)).isoformat(), "reason": "予期せず止まり"} for h in range(6)]}
+    [f] = [f for f in check_all(now, watch=watch, live_events=[], accounts=[], live_enabled=True, killed=False,
+                                paper_paused=True) if f.name == "見張り役の見回り"]
+    assert f.state == "bad" and "6回" in f.text

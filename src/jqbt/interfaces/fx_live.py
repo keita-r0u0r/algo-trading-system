@@ -144,7 +144,7 @@ class LiveSession:
         trader = trader_from_secrets()
         if trader is None:
             return None
-        session = cls(trader, config, fx_live_log.load(), now)
+        session = cls(trader, config, fx_live_log.load_recent(), now)
         try:
             positions = trader.open_positions()
             open_ids = {int(p["positionId"]) for p in positions}
@@ -245,7 +245,7 @@ def sync(path: Path | None = None, quiet: bool = False) -> dict:
     api = GmoFxClient(key, secret)
     now = dt.datetime.now(JST).isoformat(timespec="seconds")
     events, errors, cache = [], [], {}
-    known = fx_live_log.known_execution_ids(fx_live_log.load(path))
+    known = fx_live_log.known_execution_ids(fx_live_log.load_recent(path))
 
     for symbol in SYMBOLS:
         try:

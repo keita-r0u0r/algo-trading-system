@@ -73,3 +73,17 @@ def test_limits_can_be_changed():
     now = START + dt.timedelta(seconds=6)
     assert reason_to_restart(now, started_at=START, open_since=START, last_tick=None, cycle_started=None,
                              last_ok_cycle=None, config=config)
+
+
+def test_unexpected_exit_is_told_apart_from_deploys_and_watchdog_restarts():
+    from jqbt.application.fx_watchdog import unexpected_exit
+
+    now = START + 60 * M
+    alive = {"version": "v1", "started_at": (START).isoformat(), "last_tick": (now - 2 * M).isoformat(), "restarts": []}
+    note = unexpected_exit(alive, "v1", now)
+    assert note and "予期せず" in note["reason"]
+    assert unexpected_exit({**alive, "version": "v0"}, "v1", now) is None  # 反映で入れ替わった
+    assert unexpected_exit({**alive, "last_tick": (now - 120 * M).isoformat()}, "v1", now) is None  # 前から止まっていた
+    watchdog = {**alive, "restarts": [{"at": (START + 50 * M).isoformat(), "reason": "値段が届かない"}]}
+    assert unexpected_exit(watchdog, "v1", now) is None  # 見回りが止めた（記録済み）
+    assert unexpected_exit({}, "v1", now) is None

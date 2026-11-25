@@ -493,7 +493,7 @@ def build_context(ai, *, trigger: str = "", risk: str = "medium", accounts: dict
                    ai=ai, today_rates=rates_summary(now.date()) if ai is not None else {},
                    short=short_rates(now.date()), ai_cache={}, trigger=trigger,
                    ai_last=ai_last_called(),
-                   ai_due=ai_due(trigger, cadence=settings.ai_cadence, holding="ai" in book_from_events(fx_live_log.load()),
+                   ai_due=ai_due(trigger, cadence=settings.ai_cadence, holding="ai" in book_from_events(fx_live_log.load_recent()),
                                  mids={sym: (q["bid"] + q["ask"]) / 2 for sym, q in quotes.items()}),
                    calendar=load_calendar(now),
                    daily=daily_for_features(api, now) if ai is not None else {},  # 前回の時刻は、ai_due が書き換える前に読む
@@ -1002,7 +1002,7 @@ def write_positions(accounts: dict[str, PaperAccount]) -> None:
     """見張り役のための、今の建玉の要約（ペーパーと実際）。"""
     rows = [{"venue": "paper", "account": a.name, "symbol": a.position.symbol, "stop": a.position.stop,
              "take": a.position.take} for a in accounts.values() if a.position is not None]
-    rows += live_watch_rows(fx_live_log.load())
+    rows += live_watch_rows(fx_live_log.load_recent())
     try:
         POSITIONS.write_text(json.dumps({"at": dt.datetime.now(JST).isoformat(timespec="seconds"), "positions": rows},
                                         ensure_ascii=False), encoding="utf-8")

@@ -29,6 +29,8 @@ TICK_STALE_MINUTES = 3
 TICK_DOWN_MINUTES = 10
 #: 見張り役が自分で起動し直した回数（24時間）がこれ以上なら注意（1〜2回は知らせるだけ）
 RESTARTS_WARN = 3
+#: これ以上なら異常（メールで知らせる）。何度も止まっている
+RESTARTS_BAD = 6
 #: 見張り役が起動してからこの分数は、判断する者の遅れを反映のせいとして注意にとどめる（AI は起動後の最初の回で呼ぶ）
 RESTART_GRACE_MINUTES = 10
 ERROR_WINDOW = dt.timedelta(hours=1)
@@ -216,10 +218,11 @@ def check_all(now: dt.datetime, *, watch: dict[str, Any], live_events: Sequence[
                 if (at := _at(r.get("at"))) is not None and now - at <= dt.timedelta(hours=24)]
     if restarts:  # 見回り（application/fx_watchdog.py）が、固まったと見て自分で起動し直した
         last = restarts[-1]
-        findings.append(Finding("見張り役の見回り", "warn" if len(restarts) >= RESTARTS_WARN else "info",
+        findings.append(Finding("見張り役の見回り", "bad" if len(restarts) >= RESTARTS_BAD else
+                                "warn" if len(restarts) >= RESTARTS_WARN else "info",
                                 f"直近24時間に{len(restarts)}回、自分で起動し直した（最後 {_at(last['at']):%m-%d %H:%M}: {last.get('reason', '')}）",
                                 "起動し直すあいだ（数十秒）、随時判断が止まった。建玉は GMOコイン側の損切り・利確で守られている",
-                                "1回なら何もしなくてよい。何度も続くなら Claude に伝える（原因を調べる）"))
+                                "1回なら何もしなくてよい。何度も続くなら Claude に伝える（メモリ不足など、原因を調べる）"))
 
     # 判断する者
     for name in accounts:

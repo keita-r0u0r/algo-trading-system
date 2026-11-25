@@ -62,3 +62,30 @@ def reason_to_restart(
 
 def _minutes(delta: dt.timedelta) -> str:
     return f"{delta.total_seconds() / 60:.0f}分"
+
+
+#: 前の見張り役がこの長さ以内まで値段を受け取っていたなら、動いている途中で止まったとみなす
+UNEXPECTED_WITHIN = dt.timedelta(minutes=30)
+
+
+def unexpected_exit(previous: dict, version: str, now: dt.datetime) -> dict | None:
+    """起動したときに、前の見張り役が予期せず止まったか（メモリ不足で OS に止められた など）を見分ける。
+
+    見回りが自分で止めたときは、止める前に記録を残す。反映による入れ替えは版が変わる。そのどちらでもなく、
+    直前まで値段を受け取っていたなら、予期せず止まった（systemd が起動し直した）。
+    （2026-11-16〜25: メモリ不足で25回止まったが、すぐ起動し直すので、どこにも数えられていなかった）
+    """
+    if not previous or previous.get("version") != version:
+        return None
+    try:
+        last_tick = dt.datetime.fromisoformat(str(previous.get("last_tick")))
+        started = str(previous.get("started_at") or "")
+    except ValueError:
+        return None
+    if now - last_tick > UNEXPECTED_WITHIN:
+        return None
+    restarts = previous.get("restarts") or []
+    if restarts and str(restarts[-1].get("at", "")) >= started:
+        return None  # 見回りが止めた（理由は記録済み）
+    return {"at": now.isoformat(timespec="seconds"),
+            "reason": "予期せず止まり、仮想マシンが起動し直した（メモリ不足など）"}
