@@ -35,7 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from jqbt.application import fx_scalp  # noqa: E402
 from jqbt.application.fx_health import market_open  # noqa: E402
-from jqbt.application.fx_watchdog import WatchdogConfig, reason_to_restart  # noqa: E402
+from jqbt.application.fx_watchdog import WatchdogConfig, reason_to_restart, unexpected_exit  # noqa: E402
 from jqbt.application.fx_alerts import HEARTBEAT, alerts_to_send, log_lines  # noqa: E402
 from jqbt.application.fx_watch import (  # noqa: E402
     PriceHistory, WatchConfig, next_message, reason_to_wake, watch_snapshot,
@@ -223,7 +223,7 @@ def health_alerts(state: dict, now: dt.datetime) -> list[str]:
     from jqbt.interfaces import fx_runtime as rt
 
     settings, accounts = rt.load_settings(), LiveConfig().accounts
-    findings = check_all(now, watch=state, live_events=fx_live_log.load(), accounts=accounts,
+    findings = check_all(now, watch=state, live_events=fx_live_log.load_recent(), accounts=accounts,
                          not_live=[n for n in accounts if settings.stage(n) != "live"],
                          live_enabled=os.environ.get("FX_LIVE_ENABLED", "").lower() == "true",
                          killed=(rt.STATE / "KILL_fx_live").exists(), paper_paused=False)
@@ -242,7 +242,7 @@ def current_positions(state_dir: Path) -> list[dict]:
     paper = [p for p in summary if p.get("venue") == "paper"]
     from jqbt.interfaces.fx_runtime import live_watch_rows
 
-    return paper + live_watch_rows(fx_live_log.load())
+    return paper + live_watch_rows(fx_live_log.load_recent())
 
 
 def live_cycle(cloud: Cloud | None, reason: str) -> tuple[str, bool]:
@@ -294,6 +294,9 @@ async def watch(dry_run: bool) -> None:
             previous = cloud.read_json("state/fx_watch.json")
             state["restarts"] = list(previous.get("restarts") or [])[-20:]
             state["alerts_sent"] = dict(previous.get("alerts_sent") or {})  # 起動し直しても、同じ異常を送り直しすぎない
+            if note := unexpected_exit(previous, state["version"], dt.datetime.now(JST)):
+                state["restarts"] = (state["restarts"] + [note])[-20:]
+                print(f"前の見張り役は{note['reason']}", flush=True)
         except Exception as exc:  # noqa: BLE001  読めなくても見張りは始める
             print(f"前の見張り役の記録を読めなかった: {type(exc).__name__}: {exc}", flush=True)
 
