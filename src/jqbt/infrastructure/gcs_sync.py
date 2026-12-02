@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +22,17 @@ UPLOAD_URL = "https://storage.googleapis.com/upload/storage/v1/b/{bucket}/o"
 UPLOAD_OBJECT_URL = "https://storage.googleapis.com/storage/v1/b/{bucket}/o/{name}"
 OVERLAP = 256  # 増えた分を取るときに、書き換えられていないことを確かめるため一緒に取る末尾の長さ
 
+
+
+def _write_atomic(path: Path, content: bytes) -> None:
+    """書きかけのファイルを読ませない（別のファイルに書いてから置き換える。置き換えは一瞬で終わる）。
+
+    （2026-12-02 15:12: 判断の回が記録を書き直している途中に、健康診断が読んで「判断が止まっている」と誤報した）
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    tmp.write_bytes(content)
+    os.replace(tmp, path)
 
 @dataclass
 class SyncedFile:
@@ -86,7 +98,7 @@ class SyncedFile:
         base = self._local_base()
         if meta["generation"] == self._generation and base is not None and self._pulled_size:
             if self.local.stat().st_size != len(base):  # 上げていない分は持ち越さない（クラウドに揃える）
-                self.local.write_bytes(base)
+                _write_atomic(self.local, base)
             return  # 中身は同じ。運ばない
         body = self._grown(meta)
         self._store(*(self._download() if body is None else (body, meta["generation"])))
@@ -98,7 +110,7 @@ class SyncedFile:
             self.local.unlink(missing_ok=True)
             return
         self.local.parent.mkdir(parents=True, exist_ok=True)
-        self.local.write_bytes(content)
+        _write_atomic(self.local, content)
 
     def push(self, tries: int = 5) -> bool:
         """手元で足した分を上げる。足した分が無ければ何もしない。"""
@@ -124,7 +136,7 @@ class SyncedFile:
         if r.status_code == 412:  # その間に他が書いた。取り直して足し直す
             return False
         r.raise_for_status()
-        self.local.write_bytes(body)
+        _write_atomic(self.local, body)
         self._generation, self._pulled_size = r.json().get("generation", "0"), len(body)
         return True
 
@@ -160,7 +172,7 @@ class SyncedFile:
                 r.raise_for_status()
                 body = base + added
                 result = r.json()
-                self.local.write_bytes(body)
+                _write_atomic(self.local, body)
                 self._generation, self._pulled_size = result.get("generation", "0"), len(body)
                 if int(result.get("size", len(body))) != len(body):  # 食い違ったら、クラウドの中身を正とする
                     self._generation = "0"
@@ -200,7 +212,7 @@ class SyncedFlag:
         self._remote = r.status_code == 200
         if self._remote:
             self.local.parent.mkdir(parents=True, exist_ok=True)
-            self.local.write_bytes(r.content)
+            _write_atomic(self.local, r.content)
         else:
             self.local.unlink(missing_ok=True)
 

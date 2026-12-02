@@ -388,7 +388,8 @@ async def watch(dry_run: bool) -> None:
                                 await asyncio.to_thread(cloud.upload, name, data, "application/gzip")
                         except Exception as exc:  # noqa: BLE001  上げられなくても、次の回でやり直す
                             print(f"短期売買の記録・値段の記録を上げられなかった: {type(exc).__name__}: {exc}", flush=True)
-                        if trades and clock - last_alerts >= 300:  # 5分ごとに健康診断。異常はメールで知らせる
+                        # 5分ごとに健康診断。異常はメールで知らせる。判断の回の最中は記録を書き換えているので、回が終わってから
+                        if trades and not busy and clock - last_alerts >= 300:
                             last_alerts = clock
                             try:
                                 for line in await asyncio.to_thread(health_alerts, state, now):

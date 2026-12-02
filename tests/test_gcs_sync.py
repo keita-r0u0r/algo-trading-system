@@ -215,3 +215,15 @@ def test_pull_of_missing_object_leaves_no_empty_file(tmp_path):
     assert not local.exists()
     f.pull()
     assert not local.exists()
+
+
+def test_local_writes_replace_the_file_in_one_step(tmp_path):
+    """書きかけのファイルを読ませない: 一時ファイルに書いてから置き換え、一時ファイルは残さない。"""
+    from jqbt.infrastructure.gcs_sync import _write_atomic
+
+    target = tmp_path / "state" / "fx_live.jsonl"
+    target.parent.mkdir()
+    target.write_bytes(b"old\n")
+    _write_atomic(target, b"new\n")
+    assert target.read_bytes() == b"new\n"
+    assert [p.name for p in target.parent.iterdir()] == ["fx_live.jsonl"]
