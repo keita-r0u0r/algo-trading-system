@@ -57,7 +57,10 @@ def load_recent(path: Path = DEFAULT_PATH, days: int = RECENT_DAYS, now: dt.date
                 opened = '"approved": true' in line and '"action": "open' in line
                 if at < cutoff and not opened:
                     continue
-            out.append(json.loads(line))
+            try:
+                out.append(json.loads(line))
+            except ValueError:  # 追記の途中の行（別のスレッドが書いている最中）。次の回に読む
+                continue
     return out
 
 
