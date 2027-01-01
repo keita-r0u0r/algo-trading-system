@@ -35,7 +35,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from jqbt.application import fx_scalp  # noqa: E402
 from jqbt.application.fx_health import market_is_open  # noqa: E402
-from jqbt.application.fx_watchdog import MarketStatus, WatchdogConfig, reason_to_restart, unexpected_exit  # noqa: E402
+from jqbt.application.fx_watchdog import (  # noqa: E402
+    MarketStatus, WatchdogConfig, carried_restarts, reason_to_restart, unexpected_exit,
+)
 from jqbt.application.fx_alerts import HEARTBEAT, alerts_to_send, log_lines  # noqa: E402
 from jqbt.application.fx_watch import (  # noqa: E402
     PriceHistory, WatchConfig, next_message, reason_to_wake, watch_snapshot,
@@ -303,7 +305,7 @@ async def watch(dry_run: bool) -> None:
     if cloud:  # 前に自分で起動し直した記録を引き継ぐ（画面と健康診断で見る）
         try:
             previous = cloud.read_json("state/fx_watch.json")
-            state["restarts"] = list(previous.get("restarts") or [])[-20:]
+            state["restarts"] = carried_restarts(previous, state["version"])  # 反映したら数え直す
             state["alerts_sent"] = dict(previous.get("alerts_sent") or {})  # 起動し直しても、同じ異常を送り直しすぎない
             if note := unexpected_exit(previous, state["version"], dt.datetime.now(JST)):
                 state["restarts"] = (state["restarts"] + [note])[-20:]
