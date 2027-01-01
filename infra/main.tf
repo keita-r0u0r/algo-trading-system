@@ -31,13 +31,18 @@ resource "google_storage_bucket" "state" {
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
 
-  # 消したり上書きしたりした記録を30日は戻せるように
+  # 消したり上書きしたりした記録を1日は戻せるように。
+  # 記録は5分ごとに丸ごと書き直すので、古い版を長く残すと数百GBたまり、保存料が月1,000円を超える
   versioning {
     enabled = true
   }
+  # 消した版をさらに7日残す「削除済みの保管」は使わない（その間も保存料がかかる）。戻すのは上の古い版で足りる
+  soft_delete_policy {
+    retention_duration_seconds = 0
+  }
   lifecycle_rule {
     condition {
-      days_since_noncurrent_time = 30
+      days_since_noncurrent_time = 1
     }
     action {
       type = "Delete"

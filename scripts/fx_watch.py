@@ -34,8 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from jqbt.application import fx_scalp  # noqa: E402
-from jqbt.application.fx_health import market_open  # noqa: E402
-from jqbt.application.fx_watchdog import WatchdogConfig, reason_to_restart, unexpected_exit  # noqa: E402
+from jqbt.application.fx_health import market_is_open  # noqa: E402
+from jqbt.application.fx_watchdog import MarketStatus, WatchdogConfig, reason_to_restart, unexpected_exit  # noqa: E402
 from jqbt.application.fx_alerts import HEARTBEAT, alerts_to_send, log_lines  # noqa: E402
 from jqbt.application.fx_watch import (  # noqa: E402
     PriceHistory, WatchConfig, next_message, reason_to_wake, watch_snapshot,
@@ -191,6 +191,16 @@ class Heartbeat:
         self.last_ok_cycle: dt.datetime | None = None
 
 
+def _gmo_status() -> str:
+    from jqbt.infrastructure.gmo_fx import GmoFxClient
+
+    return GmoFxClient().status()
+
+
+#: GMOコインの市場の状態（祝日・メンテナンスで閉まっているのを、時刻ではなく GMO に聞いて知る）
+MARKET = MarketStatus(_gmo_status)
+
+
 def watchdog(hb: Heartbeat, on_restart, *, config: WatchdogConfig = WatchdogConfig(), every: float = 30.0) -> None:
     """見回りのスレッド。固まったと見たら、理由を残して終了する（systemd が起動し直す）。
 
@@ -204,7 +214,7 @@ def watchdog(hb: Heartbeat, on_restart, *, config: WatchdogConfig = WatchdogConf
         if time.monotonic() - last_heartbeat >= 300:  # 生きている印（途絶えたら Cloud Monitoring がメールで知らせる）
             last_heartbeat = time.monotonic()
             print(f"{HEARTBEAT} {now:%H:%M:%S}", flush=True)
-        open_since = (open_since or now) if market_open(now) else None
+        open_since = (open_since or now) if market_is_open(now, MARKET.get(now)) else None
         reason = reason_to_restart(now, started_at=hb.started_at, open_since=open_since, last_tick=hb.last_tick,
                                    cycle_started=hb.cycle_started, last_ok_cycle=hb.last_ok_cycle, config=config)
         if reason:
@@ -226,7 +236,8 @@ def health_alerts(state: dict, now: dt.datetime) -> list[str]:
     findings = check_all(now, watch=state, live_events=fx_live_log.load_recent(), accounts=accounts,
                          not_live=[n for n in accounts if settings.stage(n) != "live"],
                          live_enabled=os.environ.get("FX_LIVE_ENABLED", "").lower() == "true",
-                         killed=(rt.STATE / "KILL_fx_live").exists(), paper_paused=False)
+                         killed=(rt.STATE / "KILL_fx_live").exists(), paper_paused=False,
+                         market_status=MARKET.get(now))
     alerts, state["alerts_sent"] = alerts_to_send(findings, state.get("alerts_sent") or {}, now)
     return log_lines(alerts)
 

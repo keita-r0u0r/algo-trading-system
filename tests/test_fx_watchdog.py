@@ -87,3 +87,42 @@ def test_unexpected_exit_is_told_apart_from_deploys_and_watchdog_restarts():
     watchdog = {**alive, "restarts": [{"at": (START + 50 * M).isoformat(), "reason": "値段が届かない"}]}
     assert unexpected_exit(watchdog, "v1", now) is None  # 見回りが止めた（記録済み）
     assert unexpected_exit({}, "v1", now) is None
+
+
+def test_market_status_asks_gmo_every_few_minutes_and_falls_back_to_none():
+    import datetime as dt
+
+    from jqbt.application.fx_watchdog import MarketStatus
+
+    answers = iter(["CLOSE", RuntimeError("down")])
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    t0 = dt.datetime(2027, 1, 1, 12, 0, tzinfo=dt.timezone.utc)
+    m = MarketStatus(fetch)
+    assert m.get(t0) == "CLOSE"
+    assert m.get(t0 + dt.timedelta(minutes=4)) == "CLOSE"  # 覚えている間は聞き直さない
+    assert len(calls) == 1
+    assert m.get(t0 + dt.timedelta(minutes=5)) is None  # 聞けなければ時刻で判定させる
+    assert len(calls) == 2
+
+
+def test_holiday_close_is_not_a_reason_to_restart():
+    """元日（金曜）でも GMO が CLOSE なら、値段が来なくても起動し直さない。"""
+    import datetime as dt
+
+    from jqbt.application.fx_health import JST, market_is_open
+    from jqbt.application.fx_watchdog import reason_to_restart
+
+    now = dt.datetime(2027, 1, 1, 22, 0, tzinfo=JST)
+    assert not market_is_open(now, "CLOSE")
+    open_since = now if market_is_open(now, "CLOSE") else None
+    assert reason_to_restart(now, started_at=now - dt.timedelta(hours=10), open_since=open_since,
+                             last_tick=now - dt.timedelta(hours=10), cycle_started=None,
+                             last_ok_cycle=now - dt.timedelta(hours=10)) == ""
