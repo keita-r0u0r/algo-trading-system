@@ -85,6 +85,16 @@ class MarketStatus:
             return self._value
 
 
+def carried_restarts(previous: dict, version: str) -> list[dict]:
+    """前の見張り役から引き継ぐ「自分で起動し直した」記録。
+
+    版が変わった（反映した）ら引き継がない。直した前の版の起動し直しを、24時間数え続けて知らせ続けないように。
+    """
+    if (previous.get("version") or "") != version:
+        return []
+    return list(previous.get("restarts") or [])[-20:]
+
+
 def _minutes(delta: dt.timedelta) -> str:
     return f"{delta.total_seconds() / 60:.0f}分"
 

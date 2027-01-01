@@ -126,3 +126,11 @@ def test_holiday_close_is_not_a_reason_to_restart():
     assert reason_to_restart(now, started_at=now - dt.timedelta(hours=10), open_since=open_since,
                              last_tick=now - dt.timedelta(hours=10), cycle_started=None,
                              last_ok_cycle=now - dt.timedelta(hours=10)) == ""
+
+
+def test_restarts_are_not_carried_over_a_new_version():
+    from jqbt.application.fx_watchdog import carried_restarts
+
+    previous = {"version": "old", "restarts": [{"at": "2027-01-01T05:52:00+09:00", "reason": "x"}]}
+    assert carried_restarts(previous, "new") == []
+    assert carried_restarts(previous, "old") == previous["restarts"]
