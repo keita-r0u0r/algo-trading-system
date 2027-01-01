@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import threading
 from dataclasses import dataclass
 
 
@@ -58,6 +59,30 @@ def reason_to_restart(
     if cycle_started is None and now - ok >= config.no_ok_cycle:
         return f"市場が開いているのに、判断が {_minutes(now - ok)} できていない"
     return ""
+
+
+class MarketStatus:
+    """GMOコインの市場の状態（OPEN / CLOSE / MAINTENANCE）を、数分おきに聞いて覚えておく。
+
+    時刻だけでは祝日（元日など）やメンテナンスが分からず、閉まっている間に「判断が止まっている」と誤って
+    起動し直したり知らせたりする。聞けなかったときは None を返す（呼ぶ側は時刻で判定する）。
+    """
+
+    def __init__(self, fetch, *, every: dt.timedelta = dt.timedelta(minutes=5)) -> None:
+        self._fetch, self._every = fetch, every
+        self._at: dt.datetime | None = None
+        self._value: str | None = None
+        self._lock = threading.Lock()
+
+    def get(self, now: dt.datetime) -> str | None:
+        with self._lock:
+            if self._at is None or now - self._at >= self._every:
+                self._at = now
+                try:
+                    self._value = str(self._fetch())
+                except Exception:  # noqa: BLE001  聞けなければ時刻で判定する
+                    self._value = None
+            return self._value
 
 
 def _minutes(delta: dt.timedelta) -> str:
